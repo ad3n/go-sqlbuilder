@@ -33,6 +33,8 @@ func mysqlLikeInterpolate(flavor Flavor, query string, args ...any) (string, err
 	target := query
 	r, sz := utf8.DecodeRuneInString(target)
 
+	backslashEscapes := flavor == MySQL || flavor == ClickHouse || flavor == Doris
+
 	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
 		offset += sz
 		target = query[offset:]
@@ -94,7 +96,7 @@ func mysqlLikeInterpolate(flavor Flavor, query string, args ...any) (string, err
 			}
 
 		case '\\':
-			if quote != 0 {
+			if quote != 0 && backslashEscapes {
 				escaping = true
 			}
 		}
@@ -114,6 +116,7 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 	var idx int64
 	max := len(args)
 	escaping := false
+	escapeString := false
 	offset := 0
 	target := query
 	r, sz := utf8.DecodeRuneInString(target)
@@ -259,6 +262,7 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 
 			if quote == 0 {
 				quote = '\''
+				escapeString = isPostgreSQLEscapeStringPrefix(query[:offset-sz])
 			}
 
 		case '"':
@@ -272,7 +276,7 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 			}
 
 		case '\\':
-			if quote == '\'' || quote == '"' {
+			if quote == '\'' && escapeString {
 				escaping = true
 			}
 		}
@@ -280,6 +284,17 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 
 	buf = append(buf, query...)
 	return *(*string)(unsafe.Pointer(&buf)), nil
+}
+
+func isPostgreSQLEscapeStringPrefix(s string) bool {
+	r, sz := utf8.DecodeLastRuneInString(s)
+
+	if r != 'E' && r != 'e' {
+		return false
+	}
+
+	r, _ = utf8.DecodeLastRuneInString(s[:len(s)-sz])
+	return !unicode.IsLetter(r) && r != '_' && r != '$' && (r < '0' || r > '9')
 }
 
 func sqlserverInterpolate(query string, args ...any) (string, error) {
@@ -290,7 +305,6 @@ func sqlserverInterpolate(query string, args ...any) (string, error) {
 	var err error
 	var idx int64
 	max := len(args)
-	escaping := false
 	offset := 0
 	target := query
 	r, sz := utf8.DecodeRuneInString(target)
@@ -298,11 +312,6 @@ func sqlserverInterpolate(query string, args ...any) (string, error) {
 	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
 		offset += sz
 		target = query[offset:]
-
-		if escaping {
-			escaping = false
-			continue
-		}
 
 		switch r {
 		case '@':
@@ -378,11 +387,6 @@ func sqlserverInterpolate(query string, args ...any) (string, error) {
 			if quote == 0 {
 				quote = '"'
 			}
-
-		case '\\':
-			if quote != 0 {
-				escaping = true
-			}
 		}
 	}
 
@@ -423,7 +427,6 @@ func oracleInterpolate(query string, args ...any) (string, error) {
 	var err error
 	var idx int64
 	max := len(args)
-	escaping := false
 	offset := 0
 	target := query
 	r, sz := utf8.DecodeRuneInString(target)
@@ -431,11 +434,6 @@ func oracleInterpolate(query string, args ...any) (string, error) {
 	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
 		offset += sz
 		target = query[offset:]
-
-		if escaping {
-			escaping = false
-			continue
-		}
 
 		switch r {
 		case ':':
@@ -560,11 +558,6 @@ func oracleInterpolate(query string, args ...any) (string, error) {
 
 			if quote == 0 {
 				quote = '"'
-			}
-
-		case '\\':
-			if quote == '\'' || quote == '"' {
-				escaping = true
 			}
 		}
 	}
