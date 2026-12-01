@@ -188,3 +188,35 @@ func TestTimeEncodingAllocations(t *testing.T) {
 		}
 	}
 }
+
+func TestInterpolateLiteralZeroAllocations(t *testing.T) {
+	for flavor := MySQL; flavor <= Doris; flavor++ {
+		const query = "SELECT 1"
+		allocations := testing.AllocsPerRun(100, func() {
+			got, err := flavor.Interpolate(query, nil)
+			if err != nil || got != query {
+				panic("invalid literal result")
+			}
+		})
+		if allocations != 0 {
+			t.Errorf("%v: got %v allocs/op, want 0", flavor, allocations)
+		}
+	}
+}
+
+func TestAppendInterpolatedZeroAllocations(t *testing.T) {
+	for flavor := MySQL; flavor <= Doris; flavor++ {
+		query, args := Build("SELECT $? ", 42).BuildWithFlavor(flavor)
+		allocations := testing.AllocsPerRun(100, func() {
+			var scratch [64]byte
+			dst := append(scratch[:0], "prefix: "...)
+			got, err := flavor.AppendInterpolated(dst, query, args)
+			if err != nil || string(got) != "prefix: SELECT 42 " || &got[0] != &dst[0] {
+				panic("invalid appended SQL")
+			}
+		})
+		if allocations != 0 {
+			t.Errorf("%v: got %v allocs/op, want 0", flavor, allocations)
+		}
+	}
+}

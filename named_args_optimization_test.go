@@ -10,7 +10,7 @@ import (
 func TestParseNamedArgsReuse(t *testing.T) {
 	marker := new(int)
 	for _, input := range [][]any{nil, {}, {1}, {sql.Named("middle", 2), 3}, {1, sql.Named("last", marker)}, {sql.Named("only", marker)}} {
-		ctx := &argsCompileContext{NamedArgs: make([]sql.NamedArg, 1, 8)}
+		ctx := &argsCompileContext{NamedArgs: make([]any, 1, 8)}
 		ctx.NamedArgs[0] = sql.Named("previous", 4)
 		saved := append([]any(nil), input...)
 		values, named := parseNamedArgs(input, ctx.NamedArgs)
@@ -37,7 +37,7 @@ func TestParseNamedArgsReuse(t *testing.T) {
 			}
 		}
 		for _, arg := range named {
-			if arg != (sql.NamedArg{}) {
+			if arg != nil {
 				t.Fatal("pool retains named argument references")
 			}
 		}
@@ -46,7 +46,7 @@ func TestParseNamedArgsReuse(t *testing.T) {
 
 func TestParseNamedArgsZeroAllocations(t *testing.T) {
 	input := []any{1, sql.Named("a", 2), sql.Named("b", 3)}
-	destination := make([]sql.NamedArg, 0, 8)
+	destination := make([]any, 0, 8)
 	allocations := testing.AllocsPerRun(100, func() {
 		values, named := parseNamedArgs(input, destination)
 		if len(values) != 1 || len(named) != 2 {
@@ -60,7 +60,7 @@ func TestParseNamedArgsZeroAllocations(t *testing.T) {
 
 func BenchmarkParseNamedArgsReuse(b *testing.B) {
 	input := []any{1, sql.Named("a", 2), sql.Named("b", 3)}
-	destination := make([]sql.NamedArg, 0, 8)
+	destination := make([]any, 0, 8)
 	b.ReportAllocs()
 	for b.Loop() {
 		_, named := parseNamedArgs(input, destination)
@@ -71,7 +71,7 @@ func BenchmarkParseNamedArgsReuse(b *testing.B) {
 }
 
 func TestNamedArgsMergeBoundaries(t *testing.T) {
-	for _, count := range []int{0, 1, 63, 64, 65, 256} {
+	for _, count := range []int{0, 1, 63, 64, 65, 256, 257} {
 		args := &Args{}
 		want := make([]any, 1, count+1)
 		want[0] = "initial"
@@ -88,13 +88,13 @@ func TestNamedArgsMergeBoundaries(t *testing.T) {
 }
 
 func TestParseNamedArgsPoolBoundaries(t *testing.T) {
-	for _, count := range []int{63, 64, 65, 256} {
+	for _, count := range []int{63, 64, 65, 256, 257} {
 		input := make([]any, count)
 		for i := range input {
 			input[i] = sql.Named(fmt.Sprintf("n%d", i), new(int))
 		}
 
-		ctx := &argsCompileContext{NamedArgs: make([]sql.NamedArg, 0, maxCompileNamedArgsCapacity)}
+		ctx := &argsCompileContext{NamedArgs: make([]any, 0, maxCompileNamedArgsCapacity)}
 		ctx.Values, ctx.NamedArgs = parseNamedArgs(input, ctx.NamedArgs)
 		if len(ctx.Values) != 0 || len(ctx.NamedArgs) != count {
 			t.Fatal("incorrect argument split")
@@ -107,7 +107,7 @@ func TestParseNamedArgsPoolBoundaries(t *testing.T) {
 		}
 
 		for i, arg := range retained {
-			if arg != (sql.NamedArg{}) || input[i].(sql.NamedArg).Value == nil {
+			if arg != nil || input[i].(sql.NamedArg).Value == nil {
 				t.Fatal("pool cleanup retained references or modified source")
 			}
 		}

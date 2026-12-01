@@ -661,6 +661,15 @@ fmt.Println(err)
 // <nil>
 ```
 
+Use `Flavor.AppendInterpolated` to append interpolated SQL to a reusable byte buffer. Common values can be encoded without allocations when the buffer has enough spare capacity.
+
+```go
+buf := make([]byte, 0, 64)
+buf, err := PostgreSQL.AppendInterpolated(buf[:0], "SELECT $1", []any{42})
+```
+
+On error, the method returns the original slice length and preserves its existing contents. It may write into spare capacity, so keep byte arguments outside the portion of the buffer available for appending.
+
 ## License
 
 This package is licensed under the MIT license. For more information, refer to the LICENSE file.

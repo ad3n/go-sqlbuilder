@@ -16,14 +16,7 @@ import (
 	"unsafe"
 )
 
-func mysqlInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(MySQL, query, args...)
-}
-
-func mysqlLikeInterpolate(flavor Flavor, query string, args ...any) (string, error) {
-
-	buf := make([]byte, 0, len(query)+len(args)*20)
-
+func mysqlLikeInterpolate(buf []byte, flavor Flavor, query string, args []any) ([]byte, error) {
 	var quote rune
 	var err error
 	cnt := 0
@@ -51,14 +44,18 @@ func mysqlLikeInterpolate(flavor Flavor, query string, args ...any) (string, err
 			}
 
 			if cnt >= max {
-				return "", ErrInterpolateMissingArgs
+				return nil, ErrInterpolateMissingArgs
+			}
+
+			if buf == nil {
+				buf = make([]byte, 0, len(query)+len(args)*20)
 			}
 
 			buf = append(buf, query[:offset-sz]...)
 			buf, err = encodeValue(buf, args[cnt], flavor)
 
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 
 			query = target
@@ -102,14 +99,14 @@ func mysqlLikeInterpolate(flavor Flavor, query string, args ...any) (string, err
 		}
 	}
 
-	buf = append(buf, query...)
-	return *(*string)(unsafe.Pointer(&buf)), nil
+	if buf == nil {
+		return nil, nil
+	}
+
+	return append(buf, query...), nil
 }
 
-func postgresqlInterpolate(query string, args ...any) (string, error) {
-
-	buf := make([]byte, 0, len(query)+len(args)*20)
-
+func postgresqlInterpolate(buf []byte, query string, args []any) ([]byte, error) {
 	var quote rune
 	var dollarQuote string
 	var err error
@@ -195,21 +192,28 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 					target = query[pos:]
 				}
 
-				idx, err = strconv.ParseInt(query[offset:pos], 10, strconv.IntSize)
-
-				if err != nil {
-					return "", err
+				digits := query[offset:pos]
+				idx = int64(query[offset] - '0')
+				if len(digits) > 1 {
+					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
+					if err != nil {
+						return nil, err
+					}
 				}
 
 				if int(idx) >= max+1 {
-					return "", ErrInterpolateMissingArgs
+					return nil, ErrInterpolateMissingArgs
+				}
+
+				if buf == nil {
+					buf = make([]byte, 0, len(query)+len(args)*20)
 				}
 
 				buf = append(buf, query[:offset-oldSz]...)
 				buf, err = encodeValue(buf, args[idx-1], PostgreSQL)
 
 				if err != nil {
-					return "", err
+					return nil, err
 				}
 
 				query = target
@@ -282,8 +286,11 @@ func postgresqlInterpolate(query string, args ...any) (string, error) {
 		}
 	}
 
-	buf = append(buf, query...)
-	return *(*string)(unsafe.Pointer(&buf)), nil
+	if buf == nil {
+		return nil, nil
+	}
+
+	return append(buf, query...), nil
 }
 
 func isPostgreSQLEscapeStringPrefix(s string) bool {
@@ -297,10 +304,7 @@ func isPostgreSQLEscapeStringPrefix(s string) bool {
 	return !unicode.IsLetter(r) && r != '_' && r != '$' && (r < '0' || r > '9')
 }
 
-func sqlserverInterpolate(query string, args ...any) (string, error) {
-
-	buf := make([]byte, 0, len(query)+len(args)*20)
-
+func sqlserverInterpolate(buf []byte, query string, args []any) ([]byte, error) {
 	var quote rune
 	var err error
 	var idx int64
@@ -341,21 +345,28 @@ func sqlserverInterpolate(query string, args ...any) (string, error) {
 					target = query[pos:]
 				}
 
-				idx, err = strconv.ParseInt(query[offset+1:pos], 10, strconv.IntSize)
-
-				if err != nil {
-					return "", err
+				digits := query[offset+1 : pos]
+				idx = int64(query[offset+1] - '0')
+				if len(digits) > 1 {
+					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
+					if err != nil {
+						return nil, err
+					}
 				}
 
 				if int(idx) >= max+1 {
-					return "", ErrInterpolateMissingArgs
+					return nil, ErrInterpolateMissingArgs
+				}
+
+				if buf == nil {
+					buf = make([]byte, 0, len(query)+len(args)*20)
 				}
 
 				buf = append(buf, query[:offset-oldSz]...)
 				buf, err = encodeValue(buf, args[idx-1], SQLServer)
 
 				if err != nil {
-					return "", err
+					return nil, err
 				}
 
 				query = target
@@ -390,38 +401,14 @@ func sqlserverInterpolate(query string, args ...any) (string, error) {
 		}
 	}
 
-	buf = append(buf, query...)
-	return *(*string)(unsafe.Pointer(&buf)), nil
+	if buf == nil {
+		return nil, nil
+	}
+
+	return append(buf, query...), nil
 }
 
-func sqliteInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(SQLite, query, args...)
-}
-
-func cqlInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(CQL, query, args...)
-}
-
-func clickhouseInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(ClickHouse, query, args...)
-}
-
-func prestoInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(Presto, query, args...)
-}
-
-func informixInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(Informix, query, args...)
-}
-
-func dorisInterpolate(query string, args ...any) (string, error) {
-	return mysqlLikeInterpolate(Doris, query, args...)
-}
-
-func oracleInterpolate(query string, args ...any) (string, error) {
-
-	buf := make([]byte, 0, len(query)+len(args)*20)
-
+func oracleInterpolate(buf []byte, query string, args []any) ([]byte, error) {
 	var quote rune
 	var dollarQuote string
 	var err error
@@ -485,21 +472,28 @@ func oracleInterpolate(query string, args ...any) (string, error) {
 					target = query[pos:]
 				}
 
-				idx, err = strconv.ParseInt(query[offset:pos], 10, strconv.IntSize)
-
-				if err != nil {
-					return "", err
+				digits := query[offset:pos]
+				idx = int64(query[offset] - '0')
+				if len(digits) > 1 {
+					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
+					if err != nil {
+						return nil, err
+					}
 				}
 
 				if int(idx) >= max+1 {
-					return "", ErrInterpolateMissingArgs
+					return nil, ErrInterpolateMissingArgs
+				}
+
+				if buf == nil {
+					buf = make([]byte, 0, len(query)+len(args)*20)
 				}
 
 				buf = append(buf, query[:offset-oldSz]...)
 				buf, err = encodeValue(buf, args[idx-1], Oracle)
 
 				if err != nil {
-					return "", err
+					return nil, err
 				}
 
 				query = target
@@ -562,8 +556,11 @@ func oracleInterpolate(query string, args ...any) (string, error) {
 		}
 	}
 
-	buf = append(buf, query...)
-	return *(*string)(unsafe.Pointer(&buf)), nil
+	if buf == nil {
+		return nil, nil
+	}
+
+	return append(buf, query...), nil
 }
 
 func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {
@@ -577,6 +574,9 @@ func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {
 		} else {
 			return encodeValue(buf, val, flavor)
 		}
+
+	case []byte:
+		return encodeBytes(buf, v, flavor)
 
 	case time.Time:
 		if v.IsZero() {
@@ -709,47 +709,57 @@ func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {
 				data = primative.Bytes()
 			}
 
-			switch flavor {
-			case MySQL:
-				buf = append(buf, "_binary"...)
-				buf = quoteStringValue(buf, *(*string)(unsafe.Pointer(&data)), flavor)
-
-			case PostgreSQL:
-				buf = append(buf, "E'\\\\x"...)
-				buf = appendHex(buf, data)
-				buf = append(buf, "'::bytea"...)
-
-			case SQLite:
-				buf = append(buf, "X'"...)
-				buf = appendHex(buf, data)
-				buf = append(buf, '\'')
-
-			case SQLServer, CQL:
-				buf = append(buf, "0x"...)
-				buf = appendHex(buf, data)
-
-			case ClickHouse:
-				buf = append(buf, "unhex('"...)
-				buf = appendHex(buf, data)
-				buf = append(buf, "')"...)
-
-			case Presto:
-				buf = append(buf, "from_hex('"...)
-				buf = appendHex(buf, data)
-				buf = append(buf, "')"...)
-
-			case Oracle:
-				buf = append(buf, "hextoraw('"...)
-				buf = appendHex(buf, data)
-				buf = append(buf, "')"...)
-
-			default:
-				return nil, fmt.Errorf("%w: unsupported flavor for hex number", ErrInterpolateUnsupportedArgs)
-			}
+			return encodeBytes(buf, data, flavor)
 
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInterpolateUnsupportedArgs, primative.Type().Name())
 		}
+	}
+
+	return buf, nil
+}
+
+func encodeBytes(buf, data []byte, flavor Flavor) ([]byte, error) {
+	if data == nil {
+		return append(buf, "NULL"...), nil
+	}
+
+	switch flavor {
+	case MySQL:
+		buf = append(buf, "_binary"...)
+		buf = quoteStringValue(buf, unsafe.String(unsafe.SliceData(data), len(data)), flavor)
+
+	case PostgreSQL:
+		buf = append(buf, "E'\\\\x"...)
+		buf = appendHex(buf, data)
+		buf = append(buf, "'::bytea"...)
+
+	case SQLite:
+		buf = append(buf, "X'"...)
+		buf = appendHex(buf, data)
+		buf = append(buf, '\'')
+
+	case SQLServer, CQL:
+		buf = append(buf, "0x"...)
+		buf = appendHex(buf, data)
+
+	case ClickHouse:
+		buf = append(buf, "unhex('"...)
+		buf = appendHex(buf, data)
+		buf = append(buf, "')"...)
+
+	case Presto:
+		buf = append(buf, "from_hex('"...)
+		buf = appendHex(buf, data)
+		buf = append(buf, "')"...)
+
+	case Oracle:
+		buf = append(buf, "hextoraw('"...)
+		buf = appendHex(buf, data)
+		buf = append(buf, "')"...)
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported flavor for hex number", ErrInterpolateUnsupportedArgs)
 	}
 
 	return buf, nil

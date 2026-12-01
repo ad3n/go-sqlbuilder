@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unsafe"
 )
 
 // Supported flavors.
@@ -83,30 +84,59 @@ func (f Flavor) String() string {
 // If there are some args missing in sql, e.g. the number of placeholders are larger than len(args),
 // returns ErrMissingArgs error.
 func (f Flavor) Interpolate(sql string, args []any) (string, error) {
+	var buf []byte
+	var err error
+
 	switch f {
-	case MySQL:
-		return mysqlInterpolate(sql, args...)
+	case MySQL, SQLite, CQL, ClickHouse, Presto, Informix, Doris:
+		buf, err = mysqlLikeInterpolate(nil, f, sql, args)
 	case PostgreSQL:
-		return postgresqlInterpolate(sql, args...)
-	case SQLite:
-		return sqliteInterpolate(sql, args...)
+		buf, err = postgresqlInterpolate(nil, sql, args)
 	case SQLServer:
-		return sqlserverInterpolate(sql, args...)
-	case CQL:
-		return cqlInterpolate(sql, args...)
-	case ClickHouse:
-		return clickhouseInterpolate(sql, args...)
-	case Presto:
-		return prestoInterpolate(sql, args...)
+		buf, err = sqlserverInterpolate(nil, sql, args)
 	case Oracle:
-		return oracleInterpolate(sql, args...)
-	case Informix:
-		return informixInterpolate(sql, args...)
-	case Doris:
-		return dorisInterpolate(sql, args...)
+		buf, err = oracleInterpolate(nil, sql, args)
+	default:
+		return "", ErrInterpolateNotImplemented
 	}
 
-	return "", ErrInterpolateNotImplemented
+	if err != nil {
+		return "", err
+	}
+
+	if buf == nil {
+		return sql, nil
+	}
+
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), nil
+}
+
+func (f Flavor) AppendInterpolated(dst []byte, sql string, args []any) ([]byte, error) {
+	buf, err := f.appendInterpolated(dst, sql, args)
+	if err != nil {
+		return dst, err
+	}
+
+	if buf == nil {
+		return append(dst, sql...), nil
+	}
+
+	return buf, nil
+}
+
+func (f Flavor) appendInterpolated(dst []byte, query string, args []any) ([]byte, error) {
+	switch f {
+	case MySQL, SQLite, CQL, ClickHouse, Presto, Informix, Doris:
+		return mysqlLikeInterpolate(dst, f, query, args)
+	case PostgreSQL:
+		return postgresqlInterpolate(dst, query, args)
+	case SQLServer:
+		return sqlserverInterpolate(dst, query, args)
+	case Oracle:
+		return oracleInterpolate(dst, query, args)
+	}
+
+	return nil, ErrInterpolateNotImplemented
 }
 
 // NewCreateTableBuilder creates a new CREATE TABLE builder with flavor.

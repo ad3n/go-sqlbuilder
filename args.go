@@ -17,7 +17,7 @@ import (
 
 const (
 	maxPredefinedArgs           = 64
-	maxCompileNamedArgsCapacity = 64
+	maxCompileNamedArgsCapacity = 256
 )
 
 type (
@@ -32,10 +32,11 @@ type (
 	}
 
 	argsCompileContext struct {
+		namedNames   map[string]struct{}
+		Values       []any
+		NamedArgs    []any
+		namedIndexes []int
 		compileBuffer
-
-		Values    []any
-		NamedArgs []sql.NamedArg
 
 		Flavor Flavor
 	}
@@ -141,6 +142,10 @@ func (args *Args) CompileWithFlavor(format string, flavor Flavor, initialValue .
 
 	ctx.Flavor = flavor
 	ctx.Values = initialValue
+
+	if idx < 0 {
+		return format, args.mergeSQLNamedArgs(ctx)
+	}
 
 	if ctx.Flavor == invalidFlavor {
 		ctx.Flavor = DefaultFlavor
@@ -255,19 +260,39 @@ func (args *Args) mergeSQLNamedArgs(ctx *argsCompileContext) []any {
 	}
 
 	values := ctx.Values
-	existingNames := make(map[string]struct{}, len(ctx.NamedArgs))
+	var existingNames map[string]struct{}
+	count := len(ctx.NamedArgs)
+	switch {
+	case count > 8 && count <= maxCompileNamedArgsCapacity:
+		if ctx.namedNames == nil {
+			ctx.namedNames = make(map[string]struct{}, count)
+		}
+
+		existingNames = ctx.namedNames
+	default:
+		existingNames = make(map[string]struct{}, count)
+	}
 
 	for _, arg := range ctx.NamedArgs {
-		if _, ok := existingNames[arg.Name]; !ok {
-			existingNames[arg.Name] = struct{}{}
+		name := arg.(sql.NamedArg).Name
+		if _, ok := existingNames[name]; !ok {
+			existingNames[name] = struct{}{}
 			values = append(values, arg)
 		}
 	}
 
-	var scratch [maxCompileNamedArgsCapacity]int
+	var scratch [64]int
 	ints := scratch[:0]
-	if len(args.sqlNamedArgs) > len(scratch) {
-		ints = make([]int, 0, len(args.sqlNamedArgs))
+	count = len(args.sqlNamedArgs)
+	switch {
+	case count > maxCompileNamedArgsCapacity:
+		ints = make([]int, 0, count)
+	case count > len(scratch):
+		if ctx.namedIndexes == nil {
+			ctx.namedIndexes = make([]int, 0, maxCompileNamedArgsCapacity)
+		}
+
+		ints = ctx.namedIndexes
 	}
 
 	for n, p := range args.sqlNamedArgs {
@@ -287,7 +312,7 @@ func (args *Args) mergeSQLNamedArgs(ctx *argsCompileContext) []any {
 	return values
 }
 
-func parseNamedArgs(initialValue []any, namedValues []sql.NamedArg) ([]any, []sql.NamedArg) {
+func parseNamedArgs(initialValue, namedValues []any) ([]any, []any) {
 	if len(initialValue) == 0 {
 		return initialValue, namedValues
 	}
@@ -309,10 +334,7 @@ func parseNamedArgs(initialValue []any, namedValues []sql.NamedArg) ([]any, []sq
 	}
 
 	values := initialValue[:i]
-	namedValues = slices.Grow(namedValues, size-i)
-	for ; i < size; i++ {
-		namedValues = append(namedValues, initialValue[i].(sql.NamedArg))
-	}
+	namedValues = append(namedValues, initialValue[i:]...)
 
 	return values, namedValues
 }
@@ -320,6 +342,7 @@ func parseNamedArgs(initialValue []any, namedValues []sql.NamedArg) ([]any, []sq
 func releaseArgsCompileContext(ctx *argsCompileContext) {
 	ctx.Reset()
 	ctx.Values = nil
+	clear(ctx.namedNames)
 	clear(ctx.NamedArgs)
 	if cap(ctx.NamedArgs) > maxCompileNamedArgsCapacity {
 		ctx.NamedArgs = nil
@@ -341,7 +364,7 @@ func (ctx *argsCompileContext) WriteValue(arg any) {
 	case sql.NamedArg:
 		ctx.WriteRune('@')
 		ctx.WriteString(a.Name)
-		ctx.NamedArgs = append(ctx.NamedArgs, a)
+		ctx.NamedArgs = append(ctx.NamedArgs, arg)
 
 	case rawArgs:
 		ctx.WriteString(a.expr)

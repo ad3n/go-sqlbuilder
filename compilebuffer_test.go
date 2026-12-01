@@ -38,15 +38,21 @@ func TestCompileContextReleaseClearsReferences(t *testing.T) {
 	for _, count := range []int{1, maxCompileNamedArgsCapacity, maxCompileNamedArgsCapacity + 1} {
 		ctx := new(argsCompileContext)
 		ctx.Values = []any{new(int)}
-		ctx.NamedArgs = make([]sql.NamedArg, count)
+		ctx.NamedArgs = make([]any, count)
+		ctx.namedNames = map[string]struct{}{"private": {}}
 		for i := range ctx.NamedArgs {
 			ctx.NamedArgs[i] = sql.Named("private", new(int))
 		}
 
 		retained := ctx.NamedArgs
+		names := ctx.namedNames
 		releaseArgsCompileContext(ctx)
+		if len(names) != 0 {
+			t.Fatal("released context retained named argument keys")
+		}
+
 		for _, arg := range retained {
-			if arg.Name != "" || arg.Value != nil {
+			if arg != nil {
 				t.Fatal("released context retained named argument references")
 			}
 		}

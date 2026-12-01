@@ -494,7 +494,30 @@ func TestInterpolateBackslashInStandardStrings(t *testing.T) {
 			if query != tc.expected {
 				t.Fatalf("unexpected query: got %q, want %q", query, tc.expected)
 			}
+
+			dst := append(make([]byte, 0, len(tc.expected)+8), "prefix: "...)
+			got, err := tc.flavor.AppendInterpolated(dst, tc.sql, tc.args)
+			if err != nil || string(got) != "prefix: "+tc.expected || &got[0] != &dst[0] {
+				t.Fatalf("unexpected append: got %q, err %v", got, err)
+			}
 		})
+	}
+}
+
+func TestAppendInterpolatedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		query  string
+		flavor Flavor
+	}{
+		{ErrInterpolateMissingArgs, "SELECT $1, $2", PostgreSQL},
+		{ErrInterpolateNotImplemented, "SELECT ?", invalidFlavor},
+	} {
+		dst := append(make([]byte, 0, 64), "prefix: "...)
+		got, err := tc.flavor.AppendInterpolated(dst, tc.query, []any{42})
+		if !errors.Is(err, tc.err) || string(got) != "prefix: " || &got[0] != &dst[0] {
+			t.Fatalf("unexpected append: got %q, err %v", got, err)
+		}
 	}
 }
 
