@@ -15,10 +15,10 @@ func TestLargeDialectInsertCompatibility(t *testing.T) {
 			ib := stored.NewInsertBuilder().SQL("/* start */").InsertInto("t").SQL("/* table */").Cols("id", "name", "active").SQL("/* cols */")
 			reference := &Args{}
 			var format strings.Builder
-			if stored == Oracle {
+			if output == Oracle {
 				format.WriteString("/* start */ INSERT ALL")
 			}
-			if stored != Oracle {
+			if output != Oracle {
 				format.WriteString("/* start */ INSERT INTO t /* table */ (id, name, active) /* cols */ VALUES ")
 			}
 
@@ -29,10 +29,10 @@ func TestLargeDialectInsertCompatibility(t *testing.T) {
 				}
 
 				ib.Values(values...)
-				if stored == Oracle {
+				if output == Oracle {
 					format.WriteString(" INTO t /* table */ (id, name, active) /* cols */ VALUES ")
 				}
-				if stored != Oracle && row > 0 {
+				if output != Oracle && row > 0 {
 					format.WriteString(", ")
 				}
 
@@ -49,12 +49,12 @@ func TestLargeDialectInsertCompatibility(t *testing.T) {
 			}
 
 			ib.SQL("/* values */").Returning("id").SQL("/* returning */")
-			if stored == Oracle {
+			if output == Oracle {
 				format.WriteString(" SELECT 1 from DUAL")
 			}
 
 			format.WriteString(" /* values */")
-			if stored != Oracle && output == PostgreSQL {
+			if output == PostgreSQL {
 				format.WriteString(" RETURNING id /* returning */")
 			}
 

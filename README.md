@@ -661,6 +661,20 @@ fmt.Println(err)
 // <nil>
 ```
 
+`Flavor.Interpolate` uses a private, pre-initialized dialect for its flavor. If a server is configured with non-default quoting rules, build a custom `InterpolateConfig` and create a reusable `Interpolator`:
+
+```go
+in := NewInterpolator(&InterpolateConfig{
+    Placeholder:  InterpolateQuestionMark,
+    BracketIdent: true, // treat [name] as a quoted identifier
+})
+
+query, err := in.Interpolate("SELECT [a?], ?", []interface{}{1}, MySQL)
+// query: SELECT [a?], 1
+```
+
+`InterpolateConfig` exposes every lexical rule (placeholder style, comments, quoted strings and identifiers). `NewInterpolator` is independent of any flavor; the returned `Interpolator` holds immutable configuration and is safe for concurrent use. The `Flavor` passed to `Interpolate` controls value encoding only, such as string escaping and time formatting.
+
 Use `Flavor.AppendInterpolated` to append interpolated SQL to a reusable byte buffer. Common values can be encoded without allocations when the buffer has enough spare capacity.
 
 ```go

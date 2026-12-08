@@ -31,7 +31,12 @@ func TestBulkInsertGrowthCompatibility(t *testing.T) {
 
 		template := "INSERT INTO t (id, name) VALUES " + strings.Join(rows, ", ")
 		for _, flavor := range []Flavor{MySQL, PostgreSQL, Oracle} {
-			wantSQL, wantArgs := reference.CompileWithFlavor(template, flavor, "initial")
+			format := template
+			if flavor == Oracle {
+				format = "INSERT ALL INTO t (id, name) VALUES " + strings.Join(rows, " INTO t (id, name) VALUES ") + " SELECT 1 from DUAL"
+			}
+
+			wantSQL, wantArgs := reference.CompileWithFlavor(format, flavor, "initial")
 			query, values := actual.BuildWithFlavor(flavor, "initial")
 			if query != wantSQL || !reflect.DeepEqual(values, wantArgs) {
 				t.Fatalf("%v/%d: SQL or argument order changed", flavor, count)
@@ -69,7 +74,7 @@ func TestLargeMySQLTemplateReservationLimit(t *testing.T) {
 			ib.Values(Raw("DEFAULT"))
 		}
 
-		table := strings.Repeat("x", size-ib.estimateSQLSize()+1)
+		table := strings.Repeat("x", size-ib.estimateSQLSize(MySQL)+1)
 		ib.InsertInto(table)
 		query, values := ib.Build()
 		want := "INSERT INTO " + table + " (id) VALUES " + strings.Repeat("(DEFAULT), ", 1024) + "(DEFAULT)"

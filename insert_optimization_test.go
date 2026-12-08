@@ -15,11 +15,11 @@ func TestBulkInsertSpecialArguments(t *testing.T) {
 			ib.Values(Raw("DEFAULT"), Build("COALESCE($0, $1)", nil, "alice"), sql.Named("active", true))
 			ib.Values(2, "bob", sql.Named("active", false)).SQL("/* values */").Returning("id").SQL("/* returning */")
 			format := "/* start */ INSERT INTO users /* table */ (id, name, active) /* cols */"
-			if storedFlavor == Oracle {
+			if flavor == Oracle {
 				format = "/* start */ INSERT ALL INTO users /* table */ (id, name, active) /* cols */ VALUES ($0, $1, $2) INTO users /* table */ (id, name, active) /* cols */ VALUES ($3, $4, $5) SELECT 1 from DUAL /* values */"
 			}
 
-			if storedFlavor != Oracle {
+			if flavor != Oracle {
 				if flavor == SQLServer {
 					format += " OUTPUT INSERTED.id /* returning */"
 				}

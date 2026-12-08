@@ -4,6 +4,7 @@
 package sqlbuilder
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 
@@ -320,6 +321,26 @@ func TestWhereClauseGetFlavor(t *testing.T) {
 	a.Equal(PostgreSQL, flavor)
 }
 
+func TestWhereClauseCondReusesNamedArguments(t *testing.T) {
+	for _, referenced := range []bool{true, false} {
+		t.Run(fmt.Sprintf("referenced=%v", referenced), func(t *testing.T) {
+			a := assert.New(t)
+			cond := NewCond()
+			first := cond.Var(sql.Named("name", "Alice"))
+			second := cond.Var(sql.Named("name", "ignored"))
+			wc := NewWhereClause()
+			if referenced {
+				wc.AddWhereExpr(cond.Args, "owner = "+first, "editor = "+second)
+			} else {
+				wc.AddWhereExpr(cond.Args, "owner = @name AND editor = @name")
+			}
+			query, args := wc.BuildWithFlavor(SQLServer)
+			a.Equal("WHERE owner = @name AND editor = @name", query)
+			a.Equal([]interface{}{sql.Named("name", "Alice")}, args)
+		})
+	}
+}
+
 func TestWhereClauseCopyGetFlavor(t *testing.T) {
 	a := assert.New(t)
 
@@ -329,4 +350,23 @@ func TestWhereClauseCopyGetFlavor(t *testing.T) {
 	wcCopy := CopyWhereClause(wc)
 	flavor := wcCopy.Flavor()
 	a.Equal(PostgreSQL, flavor)
+}
+
+func TestCopyWhereClauseIndependentAppends(t *testing.T) {
+	a := assert.New(t)
+	cond := NewCond()
+	original := NewWhereClause()
+	for i := 0; i < 3; i++ {
+		original.AddWhereExpr(cond.Args, cond.Equal("id", i))
+	}
+	copied := CopyWhereClause(original)
+	copied.AddWhereExpr(cond.Args, cond.Equal("role", "admin"))
+	original.AddWhereExpr(cond.Args, cond.Equal("active", true))
+	query, args := copied.BuildWithFlavor(MySQL)
+	a.Equal("WHERE id = ? AND id = ? AND id = ? AND role = ?", query)
+	a.Equal([]interface{}{0, 1, 2, "admin"}, args)
+
+	query, args = original.BuildWithFlavor(MySQL)
+	a.Equal("WHERE id = ? AND id = ? AND id = ? AND active = ?", query)
+	a.Equal([]interface{}{0, 1, 2, true}, args)
 }

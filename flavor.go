@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unsafe"
 )
 
 // Supported flavors.
@@ -24,6 +23,9 @@ const (
 	Oracle
 	Informix
 	Doris
+
+	// maxFlavor is the sentinel one past the last valid Flavor.
+	maxFlavor
 )
 
 var (
@@ -79,40 +81,36 @@ func (f Flavor) String() string {
 //
 // Interpolation follows each dialect's default string and identifier syntax on a best-effort basis.
 // It does not model non-default server settings or every edge-case syntax; for instance, PostgreSQL
-// strings are scanned assuming standard_conforming_strings is on.
+// strings are scanned assuming standard_conforming_strings is on. To handle a custom setup, create
+// an Interpolator from a custom InterpolateConfig and pass the desired Flavor to its Interpolate
+// method for value encoding.
 //
 // If there are some args missing in sql, e.g. the number of placeholders are larger than len(args),
 // returns ErrMissingArgs error.
 func (f Flavor) Interpolate(sql string, args []any) (string, error) {
-	var buf []byte
-	var err error
-
-	switch f {
-	case MySQL, SQLite, CQL, ClickHouse, Presto, Informix, Doris:
-		buf, err = mysqlLikeInterpolate(nil, f, sql, args)
-	case PostgreSQL:
-		buf, err = postgresqlInterpolate(nil, sql, args)
-	case SQLServer:
-		buf, err = sqlserverInterpolate(nil, sql, args)
-	case Oracle:
-		buf, err = oracleInterpolate(nil, sql, args)
-	default:
+	if f <= invalidFlavor || f >= maxFlavor {
 		return "", ErrInterpolateNotImplemented
 	}
 
-	if err != nil {
-		return "", err
+	in := flavorInterpolators[f]
+	if in == nil {
+		return "", ErrInterpolateNotImplemented
 	}
 
-	if buf == nil {
-		return sql, nil
-	}
-
-	return unsafe.String(unsafe.SliceData(buf), len(buf)), nil
+	return in.Interpolate(sql, args, f)
 }
 
 func (f Flavor) AppendInterpolated(dst []byte, sql string, args []any) ([]byte, error) {
-	buf, err := f.appendInterpolated(dst, sql, args)
+	if f <= invalidFlavor || f >= maxFlavor {
+		return dst, ErrInterpolateNotImplemented
+	}
+
+	in := flavorInterpolators[f]
+	if in == nil {
+		return dst, ErrInterpolateNotImplemented
+	}
+
+	buf, err := appendInterpolatedSQL(dst, sql, args, f, in.dialect)
 	if err != nil {
 		return dst, err
 	}
@@ -122,21 +120,6 @@ func (f Flavor) AppendInterpolated(dst []byte, sql string, args []any) ([]byte, 
 	}
 
 	return buf, nil
-}
-
-func (f Flavor) appendInterpolated(dst []byte, query string, args []any) ([]byte, error) {
-	switch f {
-	case MySQL, SQLite, CQL, ClickHouse, Presto, Informix, Doris:
-		return mysqlLikeInterpolate(dst, f, query, args)
-	case PostgreSQL:
-		return postgresqlInterpolate(dst, query, args)
-	case SQLServer:
-		return sqlserverInterpolate(dst, query, args)
-	case Oracle:
-		return oracleInterpolate(dst, query, args)
-	}
-
-	return nil, ErrInterpolateNotImplemented
 }
 
 // NewCreateTableBuilder creates a new CREATE TABLE builder with flavor.

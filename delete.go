@@ -254,7 +254,19 @@ func (db *DeleteBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		db.injection.WriteTo(buf, deleteMarkerAfterWith)
 	}
 
-	tableNames := db.TableNames()
+	tableNames := db.tables
+	usingTables := db.usingTables
+	switch flavor {
+	case PostgreSQL:
+		if db.cteBuilder != nil {
+			cteNames := db.cteBuilder.tableNamesForFrom()
+			if len(cteNames) > 0 {
+				usingTables = append(cteNames, usingTables...)
+			}
+		}
+	default:
+		tableNames = db.TableNames()
+	}
 
 	if len(tableNames) > 0 {
 		buf.WriteLeadingString("DELETE FROM ")
@@ -269,12 +281,12 @@ func (db *DeleteBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 			buf.WriteStringsPrefixed("DELETED.", db.returning, ", ")
 		}
 
-		db.injection.WriteTo(buf, insertMarkerAfterReturning)
+		db.injection.WriteTo(buf, deleteMarkerAfterReturning)
 	}
 
-	if len(db.usingTables) > 0 {
+	if len(usingTables) > 0 {
 		buf.WriteLeadingString("USING ")
-		buf.WriteStrings(db.usingTables, ", ")
+		buf.WriteStrings(usingTables, ", ")
 	}
 
 	db.injection.WriteTo(buf, deleteMarkerAfterUsing)

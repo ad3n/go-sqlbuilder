@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -654,5 +655,218 @@ func TestInterpolateMillisecondRound(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%v %s: got %s, want %s", tc.flavor, tc.tm, got, tc.want)
 		}
+	}
+}
+
+func TestInterpolateSkipsComments(t *testing.T) {
+	cases := []struct {
+		flavor   Flavor
+		sql      string
+		args     []interface{}
+		expected string
+	}{
+		{MySQL, "SELECT * FROM t -- don't\nWHERE id = ?", []interface{}{1}, "SELECT * FROM t -- don't\nWHERE id = 1"},
+		{MySQL, "SELECT * FROM t # don't\nWHERE id = ?", []interface{}{1}, "SELECT * FROM t # don't\nWHERE id = 1"},
+		{Doris, "SELECT * FROM t # don't\nWHERE id = ?", []interface{}{1}, "SELECT * FROM t # don't\nWHERE id = 1"},
+		{SQLite, "SELECT * FROM t -- don't\nWHERE id = ?", []interface{}{1}, "SELECT * FROM t -- don't\nWHERE id = 1"},
+		{ClickHouse, "SELECT * FROM t /* don't */ WHERE id = ?", []interface{}{1}, "SELECT * FROM t /* don't */ WHERE id = 1"},
+		{ClickHouse, "SELECT ? # don't ?\n, ?", []interface{}{1, 2}, "SELECT 1 # don't ?\n, 2"},
+		{ClickHouse, "SELECT 1--?\n, ?", []interface{}{2}, "SELECT 1--?\n, 2"},
+		{ClickHouse, "SELECT ? // don't ?\n, ?", []interface{}{1, 2}, "SELECT 1 // don't ?\n, 2"},
+		{PostgreSQL, "SELECT * FROM t -- don't\nWHERE id = $1", []interface{}{1}, "SELECT * FROM t -- don't\nWHERE id = 1"},
+		{SQLServer, "SELECT * FROM t /* don't */ WHERE id = @p1", []interface{}{1}, "SELECT * FROM t /* don't */ WHERE id = 1"},
+		{Oracle, "SELECT * FROM t -- don't\nWHERE id = :1", []interface{}{1}, "SELECT * FROM t -- don't\nWHERE id = 1"},
+		{CQL, "SELECT ? // don't ?\n, ?", []interface{}{1, 2}, "SELECT 1 // don't ?\n, 2"},
+		{CQL, "SELECT ? -- don't ?\r, ?", []interface{}{1, 2}, "SELECT 1 -- don't ?\r, 2"},
+		{Informix, "SELECT ? { don't ? }, ?", []interface{}{1, 2}, "SELECT 1 { don't ? }, 2"},
+
+		{MySQL, "SELECT ? /* why? */, ? -- or?", []interface{}{1, 2}, "SELECT 1 /* why? */, 2 -- or?"},
+		{SQLite, "SELECT ? /* why? */, ?", []interface{}{1, 2}, "SELECT 1 /* why? */, 2"},
+		{PostgreSQL, "SELECT $1 /* $2 */, $2 -- $3", []interface{}{1, 2}, "SELECT 1 /* $2 */, 2 -- $3"},
+		{SQLServer, "SELECT @p1 -- @p3\n, @p2", []interface{}{1, 2}, "SELECT 1 -- @p3\n, 2"},
+		{Oracle, "SELECT :1 /* :3 */, :2", []interface{}{1, 2}, "SELECT 1 /* :3 */, 2"},
+		{MySQL, "SELECT ? /* unterminated ?", []interface{}{1}, "SELECT 1 /* unterminated ?"},
+
+		// Comment markers are ordinary text inside quotes.
+		{MySQL, "SELECT '--?' AS a, '/*?' AS b, ?", []interface{}{1}, "SELECT '--?' AS a, '/*?' AS b, 1"},
+		{MySQL, "SELECT ? -- it's ?\n, ?", []interface{}{1, 2}, "SELECT 1 -- it's ?\n, 2"},
+
+		// MySQL and Doris execute the content of /*! ... */; it is not a comment.
+		{MySQL, "SELECT /*!40101 ? */, ?", []interface{}{1, 2}, "SELECT /*!40101 1 */, 2"},
+		{MySQL, "SELECT /*+ ? */ ?", []interface{}{1}, "SELECT /*+ ? */ 1"},
+
+		// MySQL requires whitespace/control after --; PostgreSQL and ClickHouse do not.
+		{MySQL, "SELECT 1--?", []interface{}{1}, "SELECT 1--1"},
+		{PostgreSQL, "SELECT 1--?", []interface{}{1}, "SELECT 1--?"},
+		{ClickHouse, "SELECT 1--?", []interface{}{1}, "SELECT 1--?"},
+
+		// # has different rules between MySQL/Doris and ClickHouse.
+		{PostgreSQL, "SELECT 5 # $1, 4 / $2, '--', $3", []interface{}{1, 2, 3}, "SELECT 5 # 1, 4 / 2, '--', 3"},
+		{SQLite, "SELECT '#', ? # ?", []interface{}{1, 2}, "SELECT '#', 1 # 2"},
+
+		// PostgreSQL, SQL Server and ClickHouse support nested block comments.
+		{PostgreSQL, "SELECT $1 /* outer /* inner $2 */ still $3 */ , $4", []interface{}{1, 2, 3, 4}, "SELECT 1 /* outer /* inner $2 */ still $3 */ , 4"},
+		{SQLServer, "SELECT @p1 /* outer /* inner @p2 */ still @p3 */ , @p4", []interface{}{1, 2, 3, 4}, "SELECT 1 /* outer /* inner @p2 */ still @p3 */ , 4"},
+		{ClickHouse, "SELECT ? /* outer /* inner ? */ still ? */ , ?", []interface{}{1, 2}, "SELECT 1 /* outer /* inner ? */ still ? */ , 2"},
+
+		// Other opaque regions must suppress placeholders too.
+		{PostgreSQL, "SELECT $tag$-- $1 /*?*/$tag$, $2", []interface{}{1, 2}, "SELECT $tag$-- $1 /*?*/$tag$, 2"},
+		{Oracle, "SELECT q'[:1 -- ?]', :2", []interface{}{1, 2}, "SELECT q'[:1 -- ?]', 2"},
+		{Oracle, "SELECT q'§:1§', :2", []interface{}{1, 2}, "SELECT q'§:1§', 2"},
+		{Oracle, "SELECT q'", nil, "SELECT q'"},
+		{Oracle, "SELECT q'[", nil, "SELECT q'["},
+		{SQLServer, "SELECT [a@p1], @p2", []interface{}{1, 2}, "SELECT [a@p1], 2"},
+		{SQLite, "SELECT [a?], ?", []interface{}{1}, "SELECT [a?], 1"},
+		{SQLite, "SELECT [owner's name], [a--b], [c/*d], ?", []interface{}{1}, "SELECT [owner's name], [a--b], [c/*d], 1"},
+		{Presto, "SELECT ARRAY[?, ?][?]", []interface{}{1, 2, 1}, "SELECT ARRAY[1, 2][1]"},
+		{CQL, "SELECT $$a?$$, ?", []interface{}{1}, "SELECT $$a?$$, 1"},
+		{CQL, "SELECT $$O'Reilly?$$, ?", []interface{}{1}, "SELECT $$O'Reilly?$$, 1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.flavor.String()+" "+tc.sql, func(t *testing.T) {
+			query, err := tc.flavor.Interpolate(tc.sql, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if query != tc.expected {
+				t.Fatalf("unexpected query: got %q, want %q", query, tc.expected)
+			}
+
+			dst := append(make([]byte, 0, len(tc.expected)+8), "prefix: "...)
+			got, err := tc.flavor.AppendInterpolated(dst, tc.sql, tc.args)
+			if err != nil || string(got) != "prefix: "+tc.expected || &got[0] != &dst[0] {
+				t.Fatalf("unexpected append: got %q, err %v", got, err)
+			}
+		})
+	}
+}
+
+func TestInterpolateExecutableCommentMissingArgs(t *testing.T) {
+	_, err := MySQL.Interpolate("SELECT /*! ? */, ?", []interface{}{1})
+	if !errors.Is(err, ErrInterpolateMissingArgs) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestInterpolatorWithCustomConfig(t *testing.T) {
+	a := assert.New(t)
+
+	// MySQL does not use bracket identifiers by default. Enable them in a
+	// custom config for SQL that uses SQL Server style brackets.
+	in := NewInterpolator(&InterpolateConfig{
+		Placeholder:  InterpolateQuestionMark,
+		BracketIdent: true,
+	})
+
+	query, err := in.Interpolate("SELECT [a?], ?", []interface{}{1}, MySQL)
+	a.NilError(err)
+	a.Equal("SELECT [a?], 1", query)
+
+	// The same dialect can be reused with a different flavor for value encoding.
+	query, err = in.Interpolate("SELECT [a?], ?", []interface{}{"x"}, SQLite)
+	a.NilError(err)
+	a.Equal("SELECT [a?], 'x'", query)
+
+	// With the default MySQL dialect the same ? is treated as a placeholder.
+	query, err = MySQL.Interpolate("SELECT [a?], ?", []interface{}{1, 2})
+	a.NilError(err)
+	a.Equal("SELECT [a1], 2", query)
+}
+
+func TestFlavorInterpolatorsUsePresets(t *testing.T) {
+	a := assert.New(t)
+	flavors := []Flavor{MySQL, PostgreSQL, SQLite, SQLServer, CQL, ClickHouse, Presto, Oracle, Informix, Doris}
+
+	for _, flavor := range flavors {
+		sql := "SELECT ?"
+
+		switch flavor {
+		case PostgreSQL:
+			sql = "SELECT $1"
+		case SQLServer:
+			sql = "SELECT @p1"
+		case Oracle:
+			sql = "SELECT :1"
+		}
+
+		a.Assert(flavor < maxFlavor)
+		in := flavorInterpolators[flavor]
+		a.Assert(in != nil)
+
+		want, err := flavor.Interpolate(sql, []interface{}{1})
+		a.NilError(err)
+
+		got, err := in.Interpolate(sql, []interface{}{1}, flavor)
+		a.NilError(err)
+		a.Equal(got, want)
+	}
+}
+
+func TestInterpolateUnsupportedFlavor(t *testing.T) {
+	for _, flavor := range []Flavor{invalidFlavor, Flavor(-1), Flavor(1000)} {
+		_, err := flavor.Interpolate("SELECT ?", []interface{}{1})
+		if !errors.Is(err, ErrInterpolateNotImplemented) {
+			t.Fatalf("flavor %d: unexpected error: %v", flavor, err)
+		}
+	}
+}
+
+func TestFlavorInterpolateWithNilInterpolator(t *testing.T) {
+	saved := flavorInterpolators[MySQL]
+	flavorInterpolators[MySQL] = nil
+	defer func() { flavorInterpolators[MySQL] = saved }()
+
+	_, err := MySQL.Interpolate("SELECT ?", []interface{}{1})
+	if !errors.Is(err, ErrInterpolateNotImplemented) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestInterpolatorWithoutPlaceholder(t *testing.T) {
+	for _, config := range []*InterpolateConfig{nil, &InterpolateConfig{}} {
+		_, err := NewInterpolator(config).Interpolate("SELECT 1", nil, MySQL)
+		if !errors.Is(err, ErrInterpolateNotImplemented) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+}
+
+func TestInterpolatorConcurrentUse(t *testing.T) {
+	a := assert.New(t)
+	in := NewInterpolator(&InterpolateConfig{
+		Placeholder:  InterpolateQuestionMark,
+		BracketIdent: true,
+	})
+
+	const goroutines = 16
+	errs := make(chan error, goroutines)
+	var wg sync.WaitGroup
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func(n int) {
+			defer wg.Done()
+
+			got, err := in.Interpolate("SELECT [a?], ?", []interface{}{n}, MySQL)
+			if err != nil {
+				errs <- err
+				return
+			}
+
+			want := fmt.Sprintf("SELECT [a?], %d", n)
+			if got != want {
+				errs <- fmt.Errorf("unexpected query: got %q, want %q", got, want)
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		a.NilError(err)
 	}
 }

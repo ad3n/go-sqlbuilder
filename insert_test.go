@@ -335,3 +335,26 @@ func TestInsertBuilderClone(t *testing.T) {
 	clone.Values(2, "B")
 	a.NotEqual(ib.String(), clone.String())
 }
+
+func TestInsertBuilderBuildWithDifferentFlavor(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		stored, build Flavor
+		want          string
+	}{
+		{"MySQL to Oracle", MySQL, Oracle, "INSERT ALL INTO t (id) VALUES (:1) INTO t (id) VALUES (:2) SELECT 1 from DUAL"},
+		{"Oracle to MySQL", Oracle, MySQL, "INSERT INTO t (id) VALUES (?), (?)"},
+		{"Oracle unchanged", Oracle, Oracle, "INSERT ALL INTO t (id) VALUES (:1) INTO t (id) VALUES (:2) SELECT 1 from DUAL"},
+		{"MySQL unchanged", MySQL, MySQL, "INSERT INTO t (id) VALUES (?), (?)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := assert.New(t)
+			ib := tc.stored.NewInsertBuilder()
+			ib.InsertInto("t").Cols("id").Values(1).Values(2)
+			sql, args := ib.BuildWithFlavor(tc.build)
+			a.Equal(tc.want, sql)
+			a.Equal([]interface{}{1, 2}, args)
+			a.Equal(tc.stored, ib.Flavor())
+		})
+	}
+}

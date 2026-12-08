@@ -253,20 +253,21 @@ func (ib *InsertBuilder) Build() (sql string, args []any) {
 
 func (ib *InsertBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
 	buf := newStringBuilder()
+	oracleMultiRow := len(ib.values) > 1 && flavor == Oracle
 	maxRows, maxCapacity := maxInsertPreallocationRows, maxCompileBufferCapacity
-	if flavor == MySQL && ib.args.Flavor != Oracle || flavor == PostgreSQL || flavor == Oracle {
+	if flavor == MySQL || flavor == PostgreSQL || flavor == Oracle {
 		maxRows, maxCapacity = maxBulkInsertPreallocationRows, maxBulkInsertPreallocationCapacity
 	}
 
-	if len(ib.values) > 1 && len(ib.values) <= maxRows && (ib.sbHolder == "" || ib.args.Flavor == Oracle) {
-		if size := ib.estimateSQLSize(); size <= maxCapacity {
+	if len(ib.values) > 1 && len(ib.values) <= maxRows && (ib.sbHolder == "" || oracleMultiRow) {
+		if size := ib.estimateSQLSize(flavor); size <= maxCapacity {
 			buf.Grow(size)
 		}
 	}
 
 	ib.injection.WriteTo(buf, insertMarkerInit)
 
-	if len(ib.values) > 1 && ib.args.Flavor == Oracle {
+	if oracleMultiRow {
 		buf.WriteLeadingString(ib.verb)
 		buf.WriteString(" ALL")
 
@@ -353,7 +354,7 @@ func (ib *InsertBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 	return ib.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
 }
 
-func (ib *InsertBuilder) estimateSQLSize() int {
+func (ib *InsertBuilder) estimateSQLSize(flavor Flavor) int {
 	header := len(" VALUES ")
 	if len(ib.table) > 0 {
 		header += len(" INTO ") + len(ib.table)
@@ -377,7 +378,7 @@ func (ib *InsertBuilder) estimateSQLSize() int {
 	}
 
 	size := len(ib.verb) + header + 2*(len(ib.values)-1)
-	if ib.args.Flavor == Oracle {
+	if flavor == Oracle {
 		size = len(ib.verb) + len(" ALL") + len(" SELECT 1 from DUAL") + len(ib.values)*header
 	}
 

@@ -191,7 +191,7 @@ func TestDeleteBuilderReturning(t *testing.T) {
 	db7.Returning("id", "deleted_at")
 
 	sql, _ = db7.BuildWithFlavor(PostgreSQL)
-	a.Equal("WITH temp_user AS (SELECT id FROM inactive_users) DELETE FROM user, temp_user WHERE user.id IN (SELECT id FROM temp_user) RETURNING id, deleted_at", sql)
+	a.Equal("WITH temp_user AS (SELECT id FROM inactive_users) DELETE FROM user USING temp_user WHERE user.id IN (SELECT id FROM temp_user) RETURNING id, deleted_at", sql)
 }
 
 func ExampleDeleteBuilder_Using() {
@@ -266,4 +266,14 @@ func TestDeleteBuilderClone(t *testing.T) {
 
 	clone.Desc().Limit(5)
 	a.NotEqual(db.String(), clone.String())
+}
+
+func TestDeleteBuilderSQLAfterSQLServerOutput(t *testing.T) {
+	a := assert.New(t)
+	db := SQLServer.NewDeleteBuilder()
+	db.DeleteFrom("users").Returning("id").SQL("INTO deleted_users")
+	db.Where(db.Equal("inactive", true))
+	query, args := db.Build()
+	a.Equal("DELETE FROM users OUTPUT DELETED.id INTO deleted_users WHERE inactive = @p1", query)
+	a.Equal([]interface{}{true}, args)
 }

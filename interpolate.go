@@ -5,562 +5,299 @@ package sqlbuilder
 
 import (
 	"bytes"
+
 	"database/sql/driver"
 	"fmt"
 	"math"
 	"reflect"
 	"strconv"
 	"time"
-	"unicode"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/ad3n/go-sqlbuilder/internal/lexer"
 )
 
-func mysqlLikeInterpolate(buf []byte, flavor Flavor, query string, args []any) ([]byte, error) {
-	var quote rune
-	var err error
-	cnt := 0
-	max := len(args)
-	escaping := false
-	offset := 0
-	target := query
-	r, sz := utf8.DecodeRuneInString(target)
+// InterpolatePlaceholder is the placeholder syntax recognized by an Interpolator.
+type InterpolatePlaceholder int
 
-	backslashEscapes := flavor == MySQL || flavor == ClickHouse || flavor == Doris
+const (
+	// InterpolateNoPlaceholder disables placeholder recognition.
+	InterpolateNoPlaceholder InterpolatePlaceholder = iota
+	// InterpolateQuestionMark recognizes sequential "?" placeholders.
+	InterpolateQuestionMark
+	// InterpolateDollarNumber recognizes numbered "$1" placeholders.
+	InterpolateDollarNumber
+	// InterpolateAtNumber recognizes numbered "@p1" placeholders.
+	InterpolateAtNumber
+	// InterpolateColonNumber recognizes numbered ":1" placeholders.
+	InterpolateColonNumber
+)
 
-	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
-		offset += sz
-		target = query[offset:]
+// InterpolateConfig contains every settable lexical rule used by an
+// Interpolator. It is defined in this package so callers do not need to know
+// about the internal lexer.
+type InterpolateConfig struct {
+	// Placeholder selects the parameter syntax to look for.
+	Placeholder InterpolatePlaceholder
 
-		if escaping {
-			escaping = false
+	// HashComment enables "#" line comments.
+	HashComment bool
+	// HashCommentNeedsSpace requires a space or "!" after "#" for a comment.
+	HashCommentNeedsSpace bool
+	// DashCommentNeedsSpace requires whitespace, a control character or end of
+	// line after "--" for a comment.
+	DashCommentNeedsSpace bool
+	// SlashSlashComment enables "//" line comments.
+	SlashSlashComment bool
+	// BraceComment enables "{ ... }" comments.
+	BraceComment bool
+	// LineCommentEndsOnCR treats a carriage return as a line comment terminator.
+	LineCommentEndsOnCR bool
+	// BlockCommentNested enables nested "/* ... */" comments.
+	BlockCommentNested bool
+	// ExecutableComment treats "/*! ... */" as code rather than as a comment.
+	ExecutableComment bool
+
+	// BackslashEscape treats backslash as an escape inside quoted strings.
+	BackslashEscape bool
+	// BacktickIdent treats "`...`" as a quoted identifier.
+	BacktickIdent bool
+	// BracketIdent treats "[...]" as a quoted identifier.
+	BracketIdent bool
+	// DollarQuote enables "$tag$...$tag$" quoted strings.
+	DollarQuote bool
+	// EscapeStringPrefix enables PostgreSQL E'...' strings, in which backslash
+	// escapes are recognized.
+	EscapeStringPrefix bool
+	// OracleAltQuote enables Oracle q'...' alternative quoted strings.
+	OracleAltQuote bool
+}
+
+func toLexerPlaceholder(p InterpolatePlaceholder) lexer.PlaceholderStyle {
+	switch p {
+	case InterpolateQuestionMark:
+		return lexer.QuestionMark
+	case InterpolateDollarNumber:
+		return lexer.DollarNumber
+	case InterpolateAtNumber:
+		return lexer.AtNumber
+	case InterpolateColonNumber:
+		return lexer.ColonNumber
+	}
+
+	return lexer.NoPlaceholder
+}
+
+func (c *InterpolateConfig) lexerDialect() *lexer.Dialect {
+	return &lexer.Dialect{
+		Placeholder:           toLexerPlaceholder(c.Placeholder),
+		HashComment:           c.HashComment,
+		HashCommentNeedsSpace: c.HashCommentNeedsSpace,
+		DashCommentNeedsSpace: c.DashCommentNeedsSpace,
+		SlashSlashComment:     c.SlashSlashComment,
+		BraceComment:          c.BraceComment,
+		LineCommentEndsOnCR:   c.LineCommentEndsOnCR,
+		BlockCommentNested:    c.BlockCommentNested,
+		ExecutableComment:     c.ExecutableComment,
+		BackslashEscape:       c.BackslashEscape,
+		BacktickIdent:         c.BacktickIdent,
+		BracketIdent:          c.BracketIdent,
+		DollarQuote:           c.DollarQuote,
+		EscapeStringPrefix:    c.EscapeStringPrefix,
+		OracleAltQuote:        c.OracleAltQuote,
+	}
+}
+
+// Interpolator is an immutable interpolation dialect. It holds only lexical
+// rules and is safe for concurrent use by multiple goroutines.
+type Interpolator struct {
+	dialect *lexer.Dialect
+}
+
+var emptyLexerDialect lexer.Dialect
+
+// NewInterpolator creates a reusable Interpolator from config. A pointer is
+// used to avoid copying the fairly large config. The config is converted into
+// an internal dialect owned by the returned value; neither is retained by the
+// caller's config, so callers may reuse or modify their config afterwards. The
+// returned value holds no flavor-specific state; Flavor is supplied only when
+// values are interpolated, where it controls value encoding. A nil config
+// creates an Interpolator with no placeholder style.
+func NewInterpolator(config *InterpolateConfig) *Interpolator {
+	if config == nil {
+		return &Interpolator{dialect: &emptyLexerDialect}
+	}
+
+	return &Interpolator{dialect: config.lexerDialect()}
+}
+
+// Interpolate replaces every placeholder in sql with the encoded value of the
+// corresponding argument. flavor controls value encoding only; lexical rules
+// come from the config passed to NewInterpolator.
+func (in *Interpolator) Interpolate(sql string, args []any, flavor Flavor) (string, error) {
+	if in == nil {
+		return "", ErrInterpolateNotImplemented
+	}
+
+	buf, err := appendInterpolatedSQL(nil, sql, args, flavor, in.dialect)
+	if err != nil {
+		return "", err
+	}
+
+	if buf == nil {
+		return sql, nil
+	}
+
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), nil
+}
+
+// Preset configs used by Flavor.Interpolate. Flavor values are contiguous
+// iota constants and are not part of any persisted format, so a slice indexed
+// by Flavor is safe and avoids a map lookup on every interpolation.
+var flavorInterpolateConfigs = []*InterpolateConfig{
+	invalidFlavor: nil,
+	MySQL: {
+		Placeholder:           InterpolateQuestionMark,
+		HashComment:           true,
+		DashCommentNeedsSpace: true,
+		ExecutableComment:     true,
+		BackslashEscape:       true,
+		BacktickIdent:         true,
+	},
+	Doris: {
+		Placeholder:           InterpolateQuestionMark,
+		HashComment:           true,
+		DashCommentNeedsSpace: true,
+		ExecutableComment:     true,
+		BackslashEscape:       true,
+		BacktickIdent:         true,
+	},
+	PostgreSQL: {
+		Placeholder:        InterpolateDollarNumber,
+		BlockCommentNested: true,
+		DollarQuote:        true,
+		EscapeStringPrefix: true,
+	},
+	SQLServer: {
+		Placeholder:        InterpolateAtNumber,
+		BlockCommentNested: true,
+		BracketIdent:       true,
+	},
+	Oracle: {
+		Placeholder:    InterpolateColonNumber,
+		OracleAltQuote: true,
+	},
+	ClickHouse: {
+		Placeholder:           InterpolateQuestionMark,
+		HashComment:           true,
+		HashCommentNeedsSpace: true,
+		SlashSlashComment:     true,
+		BlockCommentNested:    true,
+		BackslashEscape:       true,
+		BacktickIdent:         true,
+	},
+	// SQLite also accepts [name] as a quoted identifier.
+	SQLite: {
+		Placeholder:   InterpolateQuestionMark,
+		BacktickIdent: true,
+		BracketIdent:  true,
+	},
+	Presto: {
+		Placeholder:   InterpolateQuestionMark,
+		BacktickIdent: true,
+	},
+	// CQL supports both '...' and $$...$$ string literals.
+	CQL: {
+		Placeholder:         InterpolateQuestionMark,
+		SlashSlashComment:   true,
+		LineCommentEndsOnCR: true,
+		BacktickIdent:       true,
+		DollarQuote:         true,
+	},
+	Informix: {
+		Placeholder:   InterpolateQuestionMark,
+		BraceComment:  true,
+		BacktickIdent: true,
+	},
+}
+
+var flavorInterpolators = func() []*Interpolator {
+	in := make([]*Interpolator, len(flavorInterpolateConfigs))
+
+	for i, config := range flavorInterpolateConfigs {
+		in[i] = NewInterpolator(config)
+	}
+
+	return in
+}()
+
+func appendInterpolatedSQL(buf []byte, query string, args []any, flavor Flavor, d *lexer.Dialect) ([]byte, error) {
+	if d == nil || d.Placeholder == lexer.NoPlaceholder {
+		return nil, ErrInterpolateNotImplemented
+	}
+
+	last := 0
+	seq := 0
+	s := lexer.New(query, d)
+
+	for {
+		tok, ok := s.Scan()
+		if !ok {
+			break
+		}
+
+		if tok.Type != lexer.Placeholder {
 			continue
 		}
 
-		switch r {
-		case '?':
-			if quote != 0 {
-				continue
+		idx := 0
+		switch d.Placeholder {
+		case lexer.QuestionMark:
+			seq++
+			idx = seq
+		default:
+			start := tok.Start + 1
+			if d.Placeholder == lexer.AtNumber {
+				start++
 			}
 
-			if cnt >= max {
-				return nil, ErrInterpolateMissingArgs
-			}
-
-			if buf == nil {
-				buf = make([]byte, 0, len(query)+len(args)*20)
-			}
-
-			buf = append(buf, query[:offset-sz]...)
-			buf, err = encodeValue(buf, args[cnt], flavor)
-
-			if err != nil {
-				return nil, err
-			}
-
-			query = target
-			offset = 0
-			cnt++
-
-		case '\'':
-			if quote == '\'' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '\''
-			}
-
-		case '"':
-			if quote == '"' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '"'
-			}
-
-		case '`':
-			if quote == '`' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '`'
-			}
-
-		case '\\':
-			if quote != 0 && backslashEscapes {
-				escaping = true
-			}
-		}
-	}
-
-	if buf == nil {
-		return nil, nil
-	}
-
-	return append(buf, query...), nil
-}
-
-func postgresqlInterpolate(buf []byte, query string, args []any) ([]byte, error) {
-	var quote rune
-	var dollarQuote string
-	var err error
-	var idx int64
-	max := len(args)
-	escaping := false
-	escapeString := false
-	offset := 0
-	target := query
-	r, sz := utf8.DecodeRuneInString(target)
-
-	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
-		offset += sz
-		target = query[offset:]
-
-		if escaping {
-			escaping = false
-			continue
-		}
-
-		switch r {
-		case '$':
-			if quote != 0 {
-				if quote != '$' {
-					continue
-				}
-
-				pos := offset
-
-				for r, sz = utf8.DecodeRuneInString(target); sz != 0 && r != '$'; r, sz = utf8.DecodeRuneInString(target) {
-					pos += sz
-					target = query[pos:]
-				}
-
-				if sz == 0 {
-					break
-				}
-
-				if r == '$' {
-					dq := query[offset : pos+sz]
-					offset = pos
-					target = query[offset:]
-
-					if dq == dollarQuote {
-						quote = 0
-						dollarQuote = ""
-						offset += sz
-						target = query[offset:]
-					}
-
-					continue
-				}
-
-				continue
-			}
-
-			var tokenStart rune
-			for pos := offset - sz; pos > 0; {
-				previous, size := utf8.DecodeLastRuneInString(query[:pos])
-				if !unicode.IsLetter(previous) && previous != '_' && previous != '$' && (previous < '0' || previous > '9') {
-					break
-				}
-
-				tokenStart = previous
-				pos -= size
-			}
-
-			if tokenStart == '_' || unicode.IsLetter(tokenStart) {
-				continue
-			}
-
-			oldSz := sz
-			pos := offset
-			r, sz = utf8.DecodeRuneInString(target)
-
-			if '1' <= r && r <= '9' {
-
-				pos += sz
-				target = query[pos:]
-
-				for r, sz = utf8.DecodeRuneInString(target); sz != 0 && '0' <= r && r <= '9'; r, sz = utf8.DecodeRuneInString(target) {
-					pos += sz
-					target = query[pos:]
-				}
-
-				digits := query[offset:pos]
-				idx = int64(query[offset] - '0')
-				if len(digits) > 1 {
-					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
-					if err != nil {
-						return nil, err
-					}
-				}
-
-				if int(idx) >= max+1 {
-					return nil, ErrInterpolateMissingArgs
-				}
-
-				if buf == nil {
-					buf = make([]byte, 0, len(query)+len(args)*20)
-				}
-
-				buf = append(buf, query[:offset-oldSz]...)
-				buf, err = encodeValue(buf, args[idx-1], PostgreSQL)
-
+			digits := query[start:tok.End]
+			idx = int(digits[0] - '0')
+			if len(digits) > 1 {
+				n, err := strconv.ParseInt(digits, 10, strconv.IntSize)
 				if err != nil {
 					return nil, err
 				}
 
-				query = target
-				offset = 0
-
-				if sz == 0 {
-					break
-				}
-
-				continue
-			}
-
-			if r != '$' && r != '_' && !unicode.IsLetter(r) {
-				continue
-			}
-
-			for ; sz != 0 && (unicode.IsLetter(r) || r == '_' || ('0' <= r && r <= '9')); r, sz = utf8.DecodeRuneInString(target) {
-				pos += sz
-				target = query[pos:]
-			}
-
-			if sz == 0 {
-				break
-			}
-
-			if r != '$' {
-				continue
-			}
-
-			pos += sz
-			quote = '$'
-			dollarQuote = query[offset:pos]
-			offset = pos
-			target = query[offset:]
-
-		case '\'':
-			if quote == '\'' {
-
-				r, sz = utf8.DecodeRuneInString(target)
-
-				if r == '\'' {
-					offset += sz
-					target = query[offset:]
-					continue
-				}
-
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '\''
-				escapeString = isPostgreSQLEscapeStringPrefix(query[:offset-sz])
-			}
-
-		case '"':
-			if quote == '"' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '"'
-			}
-
-		case '\\':
-			if quote == '\'' && escapeString {
-				escaping = true
+				idx = int(n)
 			}
 		}
+
+		if idx < 1 || idx > len(args) {
+			return nil, ErrInterpolateMissingArgs
+		}
+
+		if buf == nil {
+			buf = make([]byte, 0, len(query)+len(args)*20)
+		}
+
+		buf = append(buf, query[last:tok.Start]...)
+
+		var err error
+		buf, err = encodeValue(buf, args[idx-1], flavor)
+		if err != nil {
+			return nil, err
+		}
+
+		last = tok.End
 	}
 
 	if buf == nil {
 		return nil, nil
 	}
 
-	return append(buf, query...), nil
-}
-
-func isPostgreSQLEscapeStringPrefix(s string) bool {
-	r, sz := utf8.DecodeLastRuneInString(s)
-
-	if r != 'E' && r != 'e' {
-		return false
-	}
-
-	r, _ = utf8.DecodeLastRuneInString(s[:len(s)-sz])
-	return !unicode.IsLetter(r) && r != '_' && r != '$' && (r < '0' || r > '9')
-}
-
-func sqlserverInterpolate(buf []byte, query string, args []any) ([]byte, error) {
-	var quote rune
-	var err error
-	var idx int64
-	max := len(args)
-	offset := 0
-	target := query
-	r, sz := utf8.DecodeRuneInString(target)
-
-	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
-		offset += sz
-		target = query[offset:]
-
-		switch r {
-		case '@':
-			if quote != 0 {
-				continue
-			}
-
-			oldSz := sz
-			pos := offset
-			r, sz = utf8.DecodeRuneInString(target)
-
-			if r != 'p' && r != 'P' {
-				continue
-			}
-
-			pos += sz
-			target = query[pos:]
-			r, sz = utf8.DecodeRuneInString(target)
-
-			if '1' <= r && r <= '9' {
-
-				pos += sz
-				target = query[pos:]
-
-				for r, sz = utf8.DecodeRuneInString(target); sz != 0 && '0' <= r && r <= '9'; r, sz = utf8.DecodeRuneInString(target) {
-					pos += sz
-					target = query[pos:]
-				}
-
-				digits := query[offset+1 : pos]
-				idx = int64(query[offset+1] - '0')
-				if len(digits) > 1 {
-					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
-					if err != nil {
-						return nil, err
-					}
-				}
-
-				if int(idx) >= max+1 {
-					return nil, ErrInterpolateMissingArgs
-				}
-
-				if buf == nil {
-					buf = make([]byte, 0, len(query)+len(args)*20)
-				}
-
-				buf = append(buf, query[:offset-oldSz]...)
-				buf, err = encodeValue(buf, args[idx-1], SQLServer)
-
-				if err != nil {
-					return nil, err
-				}
-
-				query = target
-				offset = 0
-
-				if sz == 0 {
-					break
-				}
-
-				continue
-			}
-
-		case '\'':
-			if quote == '\'' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '\''
-			}
-
-		case '"':
-			if quote == '"' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '"'
-			}
-		}
-	}
-
-	if buf == nil {
-		return nil, nil
-	}
-
-	return append(buf, query...), nil
-}
-
-func oracleInterpolate(buf []byte, query string, args []any) ([]byte, error) {
-	var quote rune
-	var dollarQuote string
-	var err error
-	var idx int64
-	max := len(args)
-	offset := 0
-	target := query
-	r, sz := utf8.DecodeRuneInString(target)
-
-	for ; sz != 0; r, sz = utf8.DecodeRuneInString(target) {
-		offset += sz
-		target = query[offset:]
-
-		switch r {
-		case ':':
-			if quote != 0 {
-				if quote != ':' {
-					continue
-				}
-
-				pos := offset
-
-				for r, sz = utf8.DecodeRuneInString(target); sz != 0 && r != ':'; r, sz = utf8.DecodeRuneInString(target) {
-					pos += sz
-					target = query[pos:]
-				}
-
-				if sz == 0 {
-					break
-				}
-
-				if r == ':' {
-					dq := query[offset : pos+sz]
-					offset = pos
-					target = query[offset:]
-
-					if dq == dollarQuote {
-						quote = 0
-						dollarQuote = ""
-						offset += sz
-						target = query[offset:]
-					}
-
-					continue
-				}
-
-				continue
-			}
-
-			oldSz := sz
-			pos := offset
-			r, sz = utf8.DecodeRuneInString(target)
-
-			if '1' <= r && r <= '9' {
-
-				pos += sz
-				target = query[pos:]
-
-				for r, sz = utf8.DecodeRuneInString(target); sz != 0 && '0' <= r && r <= '9'; r, sz = utf8.DecodeRuneInString(target) {
-					pos += sz
-					target = query[pos:]
-				}
-
-				digits := query[offset:pos]
-				idx = int64(query[offset] - '0')
-				if len(digits) > 1 {
-					idx, err = strconv.ParseInt(digits, 10, strconv.IntSize)
-					if err != nil {
-						return nil, err
-					}
-				}
-
-				if int(idx) >= max+1 {
-					return nil, ErrInterpolateMissingArgs
-				}
-
-				if buf == nil {
-					buf = make([]byte, 0, len(query)+len(args)*20)
-				}
-
-				buf = append(buf, query[:offset-oldSz]...)
-				buf, err = encodeValue(buf, args[idx-1], Oracle)
-
-				if err != nil {
-					return nil, err
-				}
-
-				query = target
-				offset = 0
-
-				if sz == 0 {
-					break
-				}
-
-				continue
-			}
-
-			for ; sz != 0 && r != ':' && unicode.IsLetter(r); r, sz = utf8.DecodeRuneInString(target) {
-				pos += sz
-				target = query[pos:]
-			}
-
-			if sz == 0 {
-				break
-			}
-
-			if !unicode.IsLetter(r) && r != ':' {
-				continue
-			}
-
-			pos += sz
-			quote = ':'
-			dollarQuote = query[offset:pos]
-			offset = pos
-			target = query[offset:]
-
-		case '\'':
-			if quote == '\'' {
-
-				r, sz = utf8.DecodeRuneInString(target)
-
-				if r == '\'' {
-					offset += sz
-					target = query[offset:]
-					continue
-				}
-
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '\''
-			}
-
-		case '"':
-			if quote == '"' {
-				quote = 0
-				continue
-			}
-
-			if quote == 0 {
-				quote = '"'
-			}
-		}
-	}
-
-	if buf == nil {
-		return nil, nil
-	}
-
-	return append(buf, query...), nil
+	return append(buf, query[last:]...), nil
 }
 
 func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {

@@ -85,7 +85,7 @@ func (args *Args) add(arg any) int {
 		}
 
 		if p, ok := args.sqlNamedArgs[a.Name]; ok {
-			arg = args.argValues.Load(p)
+			arg = args.argValues.Load(p - args.indexBase)
 			break
 		}
 
@@ -96,7 +96,7 @@ func (args *Args) add(arg any) int {
 		}
 
 		if p, ok := args.namedArgs[a.name]; ok {
-			arg = args.argValues.Load(p)
+			arg = args.argValues.Load(p - args.indexBase)
 			break
 		}
 
@@ -306,7 +306,7 @@ func (args *Args) mergeSQLNamedArgs(ctx *argsCompileContext) []any {
 	slices.Sort(ints)
 
 	for _, i := range ints {
-		values = append(values, args.argValues.Load(i))
+		values = append(values, args.argValues.Load(i-args.indexBase))
 	}
 
 	return values
