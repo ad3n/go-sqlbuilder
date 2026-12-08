@@ -112,25 +112,12 @@ func New(sql string, d *Dialect) *Scanner {
 func (s *Scanner) Scan() (Token, bool) {
 	if s.hasPending {
 		s.hasPending = false
-		tok := s.pending
-		s.codeStart = tok.End
-		s.pos = tok.End
-		return tok, true
+		s.codeStart = s.pending.End
+		return s.pending, true
 	}
 
-	for s.pos < len(s.sql) {
-		tok, ok := s.nextSpecial()
-		if !ok {
-			if s.sql[s.pos] < utf8.RuneSelf {
-				s.pos++
-			} else {
-				_, size := utf8.DecodeRuneInString(s.sql[s.pos:])
-				s.pos += size
-			}
-
-			continue
-		}
-
+	tok, ok := s.scanSpecial()
+	if ok {
 		if tok.Start > s.codeStart {
 			out := Token{Type: Text, Start: s.codeStart, End: tok.Start}
 			s.codeStart = tok.Start
@@ -140,7 +127,6 @@ func (s *Scanner) Scan() (Token, bool) {
 		}
 
 		s.codeStart = tok.End
-		s.pos = tok.End
 		return tok, true
 	}
 
@@ -153,26 +139,49 @@ func (s *Scanner) Scan() (Token, bool) {
 	return Token{}, false
 }
 
-func (s *Scanner) nextSpecial() (Token, bool) {
-	switch s.sql[s.pos] {
-	case '-', '/', '#', '{':
-		if tok, ok := s.scanComment(); ok {
+func (s *Scanner) ScanPlaceholder() (Token, bool) {
+	if s.hasPending {
+		s.hasPending = false
+		if s.pending.Type == Placeholder {
+			s.codeStart = s.pending.End
+			return s.pending, true
+		}
+	}
+
+	for {
+		tok, ok := s.scanSpecial()
+		if !ok || tok.Type == Placeholder {
+			s.codeStart = s.pos
+			return tok, ok
+		}
+	}
+}
+
+func (s *Scanner) scanSpecial() (Token, bool) {
+	for s.pos < len(s.sql) {
+		var tok Token
+		var ok bool
+
+		switch s.sql[s.pos] {
+		case '-', '/', '#', '{':
+			tok, ok = s.scanComment()
+		case '?', '$', '@', ':':
+			tok, ok = s.scanPlaceholder()
+			if ok {
+				break
+			}
+
+			fallthrough
+		case '\'', '"', '`', '[', 'q', 'Q':
+			tok, ok = s.scanQuoted()
+		}
+
+		if ok {
+			s.pos = tok.End
 			return tok, true
 		}
 
-	case '?', '$', '@', ':':
-		if tok, ok := s.scanPlaceholder(); ok {
-			return tok, true
-		}
-
-		if tok, ok := s.scanQuoted(); ok {
-			return tok, true
-		}
-
-	case '\'', '"', '`', '[', 'q', 'Q':
-		if tok, ok := s.scanQuoted(); ok {
-			return tok, true
-		}
+		s.pos++
 	}
 
 	return Token{}, false

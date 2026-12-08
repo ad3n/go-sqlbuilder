@@ -458,6 +458,7 @@ func FuzzScannerNeverPanics(f *testing.F) {
 		"SELECT [unterminated",
 		"SELECT $tag$unterminated",
 		"SELECT 'unterminated",
+		"SELECT 标签$, \xff$1, E'\\'not $2', $3",
 	} {
 		f.Add(sql)
 	}
@@ -476,6 +477,7 @@ func FuzzScannerNeverPanics(f *testing.F) {
 	f.Fuzz(func(t *testing.T, sql string) {
 		for dialectIndex, d := range dialects {
 			s := New(sql, d)
+			placeholders := New(sql, d)
 			covered := 0
 
 			for {
@@ -488,7 +490,18 @@ func FuzzScannerNeverPanics(f *testing.F) {
 					t.Fatalf("dialect %d: invalid token range [%d:%d] at offset %d", dialectIndex, tok.Start, tok.End, covered)
 				}
 
+				if tok.Type == Placeholder {
+					got, ok := placeholders.ScanPlaceholder()
+					if !ok || got != tok {
+						t.Fatalf("dialect %d: got placeholder %v, want %v", dialectIndex, got, tok)
+					}
+				}
+
 				covered = tok.End
+			}
+
+			if tok, ok := placeholders.ScanPlaceholder(); ok {
+				t.Fatalf("dialect %d: unexpected placeholder %v", dialectIndex, tok)
 			}
 
 			if covered != len(sql) {
@@ -496,4 +509,32 @@ func FuzzScannerNeverPanics(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestScanPlaceholderResumesAfterText(t *testing.T) {
+	const sql = "SELECT /* $9 */ 'skip $8', $1, $2"
+	s := New(sql, &pgDialect)
+	first, ok := s.Scan()
+	if !ok || first.Type != Text || sql[first.Start:first.End] != "SELECT " {
+		t.Fatalf("unexpected first token: %v", first)
+	}
+
+	first, ok = s.ScanPlaceholder()
+	if !ok || first.Type != Placeholder || sql[first.Start:first.End] != "$1" {
+		t.Fatalf("unexpected first placeholder: %v", first)
+	}
+
+	text, ok := s.Scan()
+	if !ok || text.Type != Text || sql[text.Start:text.End] != ", " {
+		t.Fatalf("unexpected text after first placeholder: %v", text)
+	}
+
+	second, ok := s.ScanPlaceholder()
+	if !ok || second.Type != Placeholder || sql[second.Start:second.End] != "$2" {
+		t.Fatalf("unexpected second placeholder: %v", second)
+	}
+
+	if _, ok := s.Scan(); ok {
+		t.Fatal("unexpected token after final placeholder")
+	}
 }

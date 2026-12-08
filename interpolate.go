@@ -11,6 +11,8 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -20,6 +22,12 @@ import (
 
 // InterpolatePlaceholder is the placeholder syntax recognized by an Interpolator.
 type InterpolatePlaceholder int
+
+const (
+	interpolationMarkerSearchThreshold = 32
+	interpolationSmallArraySize        = 32
+	maxPooledByteArraySize             = 4096
+)
 
 const (
 	// InterpolateNoPlaceholder disables placeholder recognition.
@@ -115,7 +123,10 @@ type Interpolator struct {
 	dialect *lexer.Dialect
 }
 
-var emptyLexerDialect lexer.Dialect
+var (
+	emptyLexerDialect lexer.Dialect
+	byteArrayPool     = sync.Pool{New: func() any { return new([maxPooledByteArraySize]byte) }}
+)
 
 // NewInterpolator creates a reusable Interpolator from config. A pointer is
 // used to avoid copying the fairly large config. The config is converted into
@@ -237,18 +248,36 @@ func appendInterpolatedSQL(buf []byte, query string, args []any, flavor Flavor, 
 		return nil, ErrInterpolateNotImplemented
 	}
 
+	if len(query) >= interpolationMarkerSearchThreshold {
+		var marker byte
+		switch d.Placeholder {
+		case lexer.QuestionMark:
+			marker = '?'
+		case lexer.DollarNumber:
+			marker = '$'
+		case lexer.AtNumber:
+			marker = '@'
+		case lexer.ColonNumber:
+			marker = ':'
+		}
+
+		if strings.IndexByte(query, marker) < 0 {
+			if buf == nil {
+				return nil, nil
+			}
+
+			return append(buf, query...), nil
+		}
+	}
+
 	last := 0
 	seq := 0
 	s := lexer.New(query, d)
 
 	for {
-		tok, ok := s.Scan()
+		tok, ok := s.ScanPlaceholder()
 		if !ok {
 			break
-		}
-
-		if tok.Type != lexer.Placeholder {
-			continue
 		}
 
 		idx := 0
@@ -433,17 +462,18 @@ func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {
 				return nil, fmt.Errorf("%w: only byte slices are supported", ErrInterpolateUnsupportedArgs)
 			}
 
-			var data []byte
+			if k != reflect.Array || primative.CanAddr() {
+				return encodeBytes(buf, primative.Bytes(), flavor)
+			}
 
-			if k == reflect.Array && !primative.CanAddr() {
-				l := primative.Len()
-				data = make([]byte, l)
+			size := primative.Len()
+			if size > interpolationSmallArraySize {
+				return encodeByteArray(buf, primative, flavor)
+			}
 
-				for i := range l {
-					data[i] = byte(primative.Index(i).Uint())
-				}
-			} else {
-				data = primative.Bytes()
+			data := make([]byte, size)
+			for i := range data {
+				data[i] = byte(primative.Index(i).Uint())
 			}
 
 			return encodeBytes(buf, data, flavor)
@@ -454,6 +484,33 @@ func encodeValue(buf []byte, arg any, flavor Flavor) ([]byte, error) {
 	}
 
 	return buf, nil
+}
+
+func encodeByteArray(buf []byte, value reflect.Value, flavor Flavor) ([]byte, error) {
+	var scratch [256]byte
+	size := value.Len()
+	data := scratch[:min(size, len(scratch))]
+
+	switch {
+	case size > maxPooledByteArraySize:
+		data = make([]byte, size)
+	case size > len(scratch):
+		pooled := byteArrayPool.Get().(*[maxPooledByteArraySize]byte)
+		defer byteArrayPool.Put(pooled)
+
+		data = pooled[:size]
+	}
+
+	if value.Type().Elem() == reflect.TypeFor[byte]() {
+		reflect.Copy(reflect.ValueOf(data), value)
+		return encodeBytes(buf, data, flavor)
+	}
+
+	for i := range data {
+		data[i] = byte(value.Index(i).Uint())
+	}
+
+	return encodeBytes(buf, data, flavor)
 }
 
 func encodeBytes(buf, data []byte, flavor Flavor) ([]byte, error) {

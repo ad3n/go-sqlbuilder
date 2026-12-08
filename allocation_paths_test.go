@@ -191,7 +191,7 @@ func TestTimeEncodingAllocations(t *testing.T) {
 
 func TestInterpolateLiteralZeroAllocations(t *testing.T) {
 	for flavor := MySQL; flavor <= Doris; flavor++ {
-		const query = "SELECT 1"
+		const query = "SELECT id FROM users WHERE active = TRUE"
 		allocations := testing.AllocsPerRun(100, func() {
 			got, err := flavor.Interpolate(query, nil)
 			if err != nil || got != query {
@@ -218,5 +218,91 @@ func TestAppendInterpolatedZeroAllocations(t *testing.T) {
 		if allocations != 0 {
 			t.Errorf("%v: got %v allocs/op, want 0", flavor, allocations)
 		}
+	}
+}
+
+func TestAppendInterpolatedByteArrayZeroAllocations(t *testing.T) {
+	type octet uint8
+
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{[0]byte{}, "SELECT X''"},
+		{[3]octet{0, 127, 255}, "SELECT X'007FFF'"},
+		{[64]byte{63: 255}, "SELECT X'" + strings.Repeat("00", 63) + "FF'"},
+		{[65]octet{63: 255}, "SELECT X'" + strings.Repeat("00", 63) + "FF00'"},
+	} {
+		args := []any{tc.value}
+		allocations := testing.AllocsPerRun(100, func() {
+			var dst [256]byte
+			got, err := SQLite.AppendInterpolated(dst[:0], "SELECT ?", args)
+			if err != nil || string(got) != tc.want {
+				panic("invalid encoded byte array")
+			}
+		})
+		if allocations != 0 {
+			t.Errorf("%T: got %v allocs/op, want 0", tc.value, allocations)
+		}
+	}
+}
+
+func TestAppendInterpolatedPooledByteArrayOwnership(t *testing.T) {
+	const size = 4096
+	for _, marker := range []byte{0xAB, 0xCD, 0xEF, 0xFF} {
+		t.Run(fmt.Sprintf("%02X", marker), func(t *testing.T) {
+			t.Parallel()
+
+			array := [size]byte{0: marker, size - 1: marker}
+			fallback := [size + 1]byte{size: marker}
+			args := []any{array, fallback}
+			hexMarker := fmt.Sprintf("%02X", marker)
+			want := "X'" + hexMarker + strings.Repeat("00", size-2) + hexMarker + "', X'" +
+				strings.Repeat("00", size) + hexMarker + "'"
+			saved, err := SQLite.Interpolate("?, ?", args)
+			if err != nil || saved != want {
+				t.Fatalf("invalid binary encoding, err=%v", err)
+			}
+
+			buf := make([]byte, 0, len(want))
+			for range 10 {
+				got, err := SQLite.AppendInterpolated(buf[:0], "?, ?", args)
+				if err != nil || string(got) != want {
+					t.Fatalf("invalid binary encoding, err=%v", err)
+				}
+			}
+
+			if saved != want {
+				t.Fatal("retained output changed after buffer reuse")
+			}
+		})
+	}
+}
+
+func BenchmarkInterpolationLexer(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		args   []any
+		flavor Flavor
+	}{
+		{"Literal", "SELECT id FROM users WHERE active = TRUE", nil, PostgreSQL},
+		{"Simple", "SELECT id FROM users WHERE active = ?", []any{true}, MySQL},
+		{"NestedComments", "SELECT /* outer /* $3 */ keep $2 */ id FROM t WHERE id = $1 AND label = $2", []any{3, "ok"}, PostgreSQL},
+		{"Quoted", "SELECT [what?], 'not ?', ?", []any{3}, SQLite},
+		{"ByteArray4", "SELECT ?", []any{[4]byte{255, 0, 127, 1}}, SQLite},
+		{"ByteArray64", "SELECT ?", []any{[64]byte{63: 255}}, SQLite},
+		{"ByteArray4096", "SELECT ?", []any{[4096]byte{4095: 255}}, SQLite},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			dst := make([]byte, 0, 16<<10)
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := tc.flavor.AppendInterpolated(dst[:0], tc.query, tc.args)
+				if err != nil || len(got) == 0 {
+					b.Fatal("invalid interpolation result", err)
+				}
+			}
+		})
 	}
 }
