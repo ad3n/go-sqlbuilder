@@ -105,21 +105,7 @@ func (f Flavor) AppendInterpolated(dst []byte, sql string, args []any) ([]byte, 
 		return dst, ErrInterpolateNotImplemented
 	}
 
-	in := flavorInterpolators[f]
-	if in == nil {
-		return dst, ErrInterpolateNotImplemented
-	}
-
-	buf, err := appendInterpolatedSQL(dst, sql, args, f, in.dialect)
-	if err != nil {
-		return dst, err
-	}
-
-	if buf == nil {
-		return append(dst, sql...), nil
-	}
-
-	return buf, nil
+	return flavorInterpolators[f].AppendInterpolated(dst, sql, args, f)
 }
 
 // NewCreateTableBuilder creates a new CREATE TABLE builder with flavor.

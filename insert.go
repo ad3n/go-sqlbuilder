@@ -252,7 +252,22 @@ func (ib *InsertBuilder) Build() (sql string, args []any) {
 }
 
 func (ib *InsertBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
+	ib.writeSQL(buf, flavor)
+	return buf.compile(ib.args, flavor, initialArg...)
+}
+
+func (ib *InsertBuilder) AppendWithFlavor(dst []byte, flavor Flavor, initialArg ...any) ([]byte, []any) {
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
+	ib.writeSQL(buf, flavor)
+	return ib.args.AppendWithFlavor(dst, buf.String(), flavor, initialArg...)
+}
+
+func (ib *InsertBuilder) writeSQL(buf *stringBuilder, flavor Flavor) {
 	oracleMultiRow := len(ib.values) > 1 && flavor == Oracle
 	maxRows, maxCapacity := maxInsertPreallocationRows, maxCompileBufferCapacity
 	if flavor == MySQL || flavor == PostgreSQL || flavor == Oracle {
@@ -294,7 +309,7 @@ func (ib *InsertBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 
 		ib.injection.WriteTo(buf, insertMarkerAfterValues)
 
-		return ib.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+		return
 	}
 
 	if len(ib.table) > 0 {
@@ -350,8 +365,6 @@ func (ib *InsertBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 
 		ib.injection.WriteTo(buf, insertMarkerAfterReturning)
 	}
-
-	return ib.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
 }
 
 func (ib *InsertBuilder) estimateSQLSize(flavor Flavor) int {

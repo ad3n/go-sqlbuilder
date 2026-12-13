@@ -173,6 +173,23 @@ func (in *Interpolator) Interpolate(sql string, args []any, flavor Flavor) (stri
 	return unsafe.String(unsafe.SliceData(buf), len(buf)), nil
 }
 
+func (in *Interpolator) AppendInterpolated(dst []byte, sql string, args []any, flavor Flavor) ([]byte, error) {
+	if in == nil {
+		return dst, ErrInterpolateNotImplemented
+	}
+
+	buf, err := appendInterpolatedSQL(dst, sql, args, flavor, in.dialect)
+	if err != nil {
+		return dst, err
+	}
+
+	if buf == nil {
+		return append(dst, sql...), nil
+	}
+
+	return buf, nil
+}
+
 // Preset configs used by Flavor.Interpolate. Flavor values are contiguous
 // iota constants and are not part of any persisted format, so a slice indexed
 // by Flavor is safe and avoids a map lookup on every interpolation.
@@ -604,10 +621,16 @@ func quoteStringValue(buf []byte, s string, flavor Flavor) []byte {
 	}
 
 	buf = append(buf, '\'')
-	r, sz := utf8.DecodeRuneInString(s)
 
-	for ; sz != 0; r, sz = utf8.DecodeRuneInString(s) {
-		switch r {
+	if len(s) >= 64 {
+		prefix := stringEscapePrefix(s)
+		buf = append(buf, s[:prefix]...)
+		s = s[prefix:]
+	}
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
 		case '\x00':
 			switch flavor {
 			case SQLite:
@@ -679,10 +702,8 @@ func quoteStringValue(buf []byte, s string, flavor Flavor) []byte {
 				buf = append(buf, `\\`...)
 			}
 		default:
-			buf = append(buf, s[:sz]...)
+			buf = append(buf, c)
 		}
-
-		s = s[sz:]
 	}
 
 	buf = append(buf, '\'')

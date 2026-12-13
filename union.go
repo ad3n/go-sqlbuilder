@@ -189,7 +189,9 @@ func (ub *UnionBuilder) Build() (sql string, args []any) {
 }
 
 func (ub *UnionBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	ub.injection.WriteTo(buf, unionMarkerInit)
 
 	nestedSelect := (flavor == Oracle && (len(ub.limitVar) > 0 || len(ub.offsetVar) > 0)) ||
@@ -355,7 +357,7 @@ func (ub *UnionBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql s
 		ub.injection.WriteTo(buf, unionMarkerAfterLimit)
 	}
 
-	return ub.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(ub.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

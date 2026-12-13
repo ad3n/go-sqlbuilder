@@ -12,14 +12,16 @@ type injectionMarker int
 
 // newInjection creates a new injection.
 func newInjection() *injection {
-	return &injection{
-		markerSQLs: map[injectionMarker][]string{},
-	}
+	return new(injection)
 }
 
 // SQL adds sql to injection's sql list.
 // All sqls inside injection is ordered by marker in ascending order.
 func (injection *injection) SQL(marker injectionMarker, sql string) {
+	if injection.markerSQLs == nil {
+		injection.markerSQLs = make(map[injectionMarker][]string)
+	}
+
 	injection.markerSQLs[marker] = append(injection.markerSQLs[marker], sql)
 }
 

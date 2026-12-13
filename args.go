@@ -131,20 +131,54 @@ func (args *Args) Compile(format string, initialValue ...any) (query string, val
 }
 
 func (args *Args) CompileWithFlavor(format string, flavor Flavor, initialValue ...any) (query string, values []any) {
-	idx := strings.IndexRune(format, '$')
+	return args.compileWithFlavor(format, strings.IndexByte(format, '$'), flavor, initialValue)
+}
+
+func (args *Args) AppendWithFlavor(dst []byte, format string, flavor Flavor, initialValue ...any) ([]byte, []any) {
+	idx := strings.IndexByte(format, '$')
+	if idx < 0 && len(args.sqlNamedArgs) == 0 {
+		return append(dst, format...), initialValue
+	}
+
+	ctx := argsCompileContextPool.Get().(*argsCompileContext)
+	scratch := ctx.data
+	ctx.data = dst
+	ctx.direct = true
+	defer func() {
+		ctx.data = scratch
+		ctx.direct = false
+		releaseArgsCompileContext(ctx)
+	}()
+
+	args.compile(ctx, format, idx, flavor, initialValue)
+	if idx < 0 {
+		return append(dst, format...), args.mergeSQLNamedArgs(ctx)
+	}
+
+	return ctx.data, args.mergeSQLNamedArgs(ctx)
+}
+
+func (args *Args) compileWithFlavor(format string, idx int, flavor Flavor, initialValue []any) (string, []any) {
 	if idx < 0 && len(args.sqlNamedArgs) == 0 {
 		return format, initialValue
 	}
 
-	offset := 0
 	ctx := argsCompileContextPool.Get().(*argsCompileContext)
 	defer releaseArgsCompileContext(ctx)
 
-	ctx.Flavor = flavor
-	ctx.Values = initialValue
-
+	args.compile(ctx, format, idx, flavor, initialValue)
 	if idx < 0 {
 		return format, args.mergeSQLNamedArgs(ctx)
+	}
+
+	return ctx.String(), args.mergeSQLNamedArgs(ctx)
+}
+
+func (args *Args) compile(ctx *argsCompileContext, format string, idx int, flavor Flavor, initialValue []any) {
+	ctx.Flavor = flavor
+	ctx.Values = initialValue
+	if idx < 0 {
+		return
 	}
 
 	if ctx.Flavor == invalidFlavor {
@@ -155,6 +189,7 @@ func (args *Args) CompileWithFlavor(format string, flavor Flavor, initialValue .
 		ctx.capacityHint = len(format)
 	}
 
+	offset := 0
 	for idx >= 0 && len(format) > 0 {
 		if idx > 0 {
 			ctx.WriteString(format[:idx])
@@ -182,16 +217,12 @@ func (args *Args) CompileWithFlavor(format string, flavor Flavor, initialValue .
 			ctx.WriteRune('$')
 		}
 
-		idx = strings.IndexRune(format, '$')
+		idx = strings.IndexByte(format, '$')
 	}
 
 	if len(format) > 0 {
 		ctx.WriteString(format)
 	}
-
-	query = ctx.String()
-	values = args.mergeSQLNamedArgs(ctx)
-	return
 }
 
 func (args *Args) Value(arg string) any {
@@ -243,7 +274,7 @@ func (args *Args) compileDigits(ctx *argsCompileContext, format string, offset i
 func (args *Args) compileSuccessive(ctx *argsCompileContext, format string, offset int) (string, int) {
 	if offset < 0 || offset >= args.argValues.Len() {
 		ctx.WriteString("/* INVALID ARG $")
-		ctx.WriteString(strconv.Itoa(offset))
+		ctx.WriteInt(offset)
 		ctx.WriteString(" */")
 		return format, offset
 	}

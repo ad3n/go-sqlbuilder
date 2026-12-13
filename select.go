@@ -386,7 +386,9 @@ func (sb *SelectBuilder) Build() (sql string, args []any) {
 }
 
 func (sb *SelectBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	sb.injection.WriteTo(buf, selectMarkerInit)
 
 	if sb.cteBuilderVar != "" {
@@ -596,7 +598,7 @@ func (sb *SelectBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		sb.injection.WriteTo(buf, selectMarkerAfterFor)
 	}
 
-	return sb.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(sb.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

@@ -297,7 +297,9 @@ func (ub *UpdateBuilder) Build() (sql string, args []any) {
 }
 
 func (ub *UpdateBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	ub.injection.WriteTo(buf, updateMarkerInit)
 
 	if ub.cteBuilder != nil {
@@ -403,7 +405,7 @@ func (ub *UpdateBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		ub.injection.WriteTo(buf, updateMarkerAfterReturning)
 	}
 
-	return ub.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(ub.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

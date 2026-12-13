@@ -246,7 +246,9 @@ func (db *DeleteBuilder) Build() (sql string, args []any) {
 }
 
 func (db *DeleteBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	db.injection.WriteTo(buf, deleteMarkerInit)
 
 	if db.cteBuilder != nil {
@@ -329,7 +331,7 @@ func (db *DeleteBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		db.injection.WriteTo(buf, deleteMarkerAfterReturning)
 	}
 
-	return db.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(db.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

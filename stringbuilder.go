@@ -4,31 +4,70 @@
 package sqlbuilder
 
 import (
+	"bytes"
 	"io"
+	"slices"
 	"strconv"
-	"strings"
+	"sync"
+	"unicode/utf8"
+	"unsafe"
 )
 
 type stringBuilder struct {
-	builder strings.Builder
+	data []byte
 }
 
-var _ io.Writer = new(stringBuilder)
+var (
+	_                 io.Writer = new(stringBuilder)
+	stringBuilderPool           = sync.Pool{New: func() any { return new(stringBuilder) }}
+)
 
 func newStringBuilder() *stringBuilder {
 	return &stringBuilder{}
 }
 
-func (sb *stringBuilder) WriteLeadingString(s string) {
-	if sb.builder.Len() > 0 {
-		sb.builder.WriteString(" ")
+func acquireStringBuilder() *stringBuilder {
+	return stringBuilderPool.Get().(*stringBuilder)
+}
+
+func releaseStringBuilder(sb *stringBuilder) {
+	if cap(sb.data) > maxCompileBufferCapacity {
+		sb.Reset()
 	}
 
-	sb.builder.WriteString(s)
+	sb.data = sb.data[:0]
+	stringBuilderPool.Put(sb)
+}
+
+func (sb *stringBuilder) compile(args *Args, flavor Flavor, initial ...any) (string, []any) {
+	idx := bytes.IndexByte(sb.data, '$')
+	if idx < 0 {
+		return args.compileWithFlavor(sb.result(), idx, flavor, initial)
+	}
+
+	return args.compileWithFlavor(sb.String(), idx, flavor, initial)
+}
+
+func (sb *stringBuilder) result() string {
+	if cap(sb.data) <= maxCompileBufferCapacity {
+		return string(sb.data)
+	}
+
+	result := sb.String()
+	sb.Reset()
+	return result
+}
+
+func (sb *stringBuilder) WriteLeadingString(s string) {
+	if len(sb.data) > 0 {
+		sb.data = append(sb.data, ' ')
+	}
+
+	sb.data = append(sb.data, s...)
 }
 
 func (sb *stringBuilder) WriteString(s string) {
-	sb.builder.WriteString(s)
+	sb.data = append(sb.data, s...)
 }
 
 func (sb *stringBuilder) WriteStrings(ss []string, sep string) {
@@ -100,32 +139,32 @@ func (sb *stringBuilder) WriteStringsPrefixed(prefix string, ss []string, sep st
 }
 
 func (sb *stringBuilder) WriteInt(value int) {
-	var scratch [20]byte
-	sb.builder.Write(strconv.AppendInt(scratch[:0], int64(value), 10))
+	sb.data = strconv.AppendInt(sb.data, int64(value), 10)
 }
 
 func (sb *stringBuilder) WriteRune(r rune) {
-	sb.builder.WriteRune(r)
+	sb.data = utf8.AppendRune(sb.data, r)
 }
 
 func (sb *stringBuilder) Write(data []byte) (int, error) {
-	return sb.builder.Write(data)
+	sb.data = append(sb.data, data...)
+	return len(data), nil
 }
 
 func (sb *stringBuilder) Len() int {
-	return sb.builder.Len()
+	return len(sb.data)
 }
 
 func (sb *stringBuilder) String() string {
-	return sb.builder.String()
+	return unsafe.String(unsafe.SliceData(sb.data), len(sb.data))
 }
 
 func (sb *stringBuilder) Reset() {
-	sb.builder.Reset()
+	sb.data = nil
 }
 
 func (sb *stringBuilder) Grow(n int) {
-	sb.builder.Grow(n)
+	sb.data = slices.Grow(sb.data, n)
 }
 
 func filterEmptyStrings(ss []string) []string {

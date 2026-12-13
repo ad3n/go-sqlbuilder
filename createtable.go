@@ -105,7 +105,9 @@ func (ctb *CreateTableBuilder) Build() (sql string, args []any) {
 }
 
 func (ctb *CreateTableBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	ctb.injection.WriteTo(buf, createTableMarkerInit)
 
 	if len(ctb.verb) > 0 {
@@ -148,7 +150,7 @@ func (ctb *CreateTableBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any)
 		ctb.injection.WriteTo(buf, createTableMarkerAfterOption)
 	}
 
-	return ctb.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(ctb.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

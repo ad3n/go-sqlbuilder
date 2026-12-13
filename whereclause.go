@@ -47,10 +47,15 @@ func (c *clause) Build(flavor Flavor, initialArg ...any) (sql string, args []any
 		return
 	}
 
-	buf := newStringBuilder()
+	if len(exprs) == 1 {
+		return c.args.CompileWithFlavor(exprs[0], flavor, initialArg...)
+	}
+
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	buf.WriteStrings(exprs, " AND ")
-	sql, args = c.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
-	return
+	return buf.compile(c.args, flavor, initialArg...)
 }
 
 // whereClauseProxy is a proxy for WhereClause.
@@ -66,7 +71,9 @@ func (wc *WhereClause) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql st
 		return "", nil
 	}
 
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	buf.WriteLeadingString("WHERE ")
 
 	sql, args = wc.clauses[0].Build(flavor, initialArg...)
@@ -78,7 +85,7 @@ func (wc *WhereClause) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql st
 		buf.WriteString(sql)
 	}
 
-	return buf.String(), args
+	return buf.result(), args
 }
 
 func (wc *WhereClause) Build() (sql string, args []any) {

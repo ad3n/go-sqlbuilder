@@ -111,7 +111,9 @@ func (cteb *CTEBuilder) Build() (sql string, args []any) {
 }
 
 func (cteb *CTEBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql string, args []any) {
-	buf := newStringBuilder()
+	buf := acquireStringBuilder()
+	defer releaseStringBuilder(buf)
+
 	cteb.injection.WriteTo(buf, cteMarkerInit)
 
 	if len(cteb.queryBuilderVars) > 0 {
@@ -124,7 +126,7 @@ func (cteb *CTEBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql s
 	}
 
 	cteb.injection.WriteTo(buf, cteMarkerAfterWith)
-	return cteb.args.CompileWithFlavor(buf.String(), flavor, initialArg...)
+	return buf.compile(cteb.args, flavor, initialArg...)
 }
 
 // SetFlavor sets the flavor of compiled sql.

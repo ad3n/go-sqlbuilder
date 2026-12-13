@@ -15,6 +15,7 @@ type compileBuffer struct {
 	large        strings.Builder
 	data         []byte
 	capacityHint int
+	direct       bool
 }
 
 func (buf *compileBuffer) WriteString(s string) {
@@ -23,7 +24,7 @@ func (buf *compileBuffer) WriteString(s string) {
 		return
 	}
 
-	if len(s)+len(buf.data) > maxCompileBufferCapacity {
+	if len(s)+len(buf.data) > maxCompileBufferCapacity && !buf.direct {
 		buf.large.Grow(max(len(buf.data)+len(s), buf.capacityHint))
 		buf.large.Write(buf.data)
 		buf.large.WriteString(s)
@@ -40,14 +41,18 @@ func (buf *compileBuffer) reserve(size int) {
 		return
 	}
 
-	capacity := min(maxCompileBufferCapacity, max(len(buf.data)+size, 2*cap(buf.data)))
+	capacity := max(len(buf.data)+size, 2*cap(buf.data))
+	if !buf.direct {
+		capacity = min(maxCompileBufferCapacity, capacity)
+	}
+
 	data := make([]byte, len(buf.data), capacity)
 	copy(data, buf.data)
 	buf.data = data
 }
 
 func (buf *compileBuffer) WriteRune(r rune) {
-	if r >= 0 && r < utf8.RuneSelf && buf.large.Len() == 0 && len(buf.data) < maxCompileBufferCapacity {
+	if r >= 0 && r < utf8.RuneSelf && buf.large.Len() == 0 && (len(buf.data) < maxCompileBufferCapacity || buf.direct) {
 		buf.reserve(1)
 		buf.data = append(buf.data, byte(r))
 		return
@@ -58,8 +63,7 @@ func (buf *compileBuffer) WriteRune(r rune) {
 }
 
 func (buf *compileBuffer) WriteInt(value int) {
-	if buf.large.Len() == 0 && len(buf.data)+20 <= maxCompileBufferCapacity {
-		buf.reserve(20)
+	if buf.large.Len() == 0 && cap(buf.data)-len(buf.data) >= 20 && (len(buf.data)+20 <= maxCompileBufferCapacity || buf.direct) {
 		buf.data = strconv.AppendInt(buf.data, int64(value), 10)
 		return
 	}

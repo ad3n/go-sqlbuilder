@@ -604,6 +604,18 @@ fmt.Println(args)
 
 For scenarios where only the `${name}` syntax is required to reference named arguments, utilize `BuildNamed`. This function disables all special syntax except for `${name}` and `$$`.
 
+Use `Args.AppendWithFlavor` to compile a template into an existing byte slice. Pass the initial arguments as usual, or pass an empty slice with spare capacity to reuse its storage.
+
+```go
+var args sqlbuilder.Args
+args.Add(42)
+sqlBuf := make([]byte, 0, 64)
+valueBuf := make([]any, 0, 4)
+sqlBuf, valueBuf = args.AppendWithFlavor(sqlBuf[:0], "SELECT $0", sqlbuilder.PostgreSQL, valueBuf[:0]...)
+```
+
+An `InsertBuilder` also supports `AppendWithFlavor(sqlBuf, flavor, valueBuf...)`. The returned slices can share the supplied buffers. Keep separate buffers when results need to coexist.
+
 ### Interpolate `args` in the `sql`
 
 Certain SQL-like drivers, such as those for Redis or Elasticsearch, do not implement the `StmtExecContext#ExecContext` method. These drivers encounter issues when `len(args) > 0`. The sole workaround is to interpolate `args` directly into the `sql` string and then execute the resulting query with the driver.
@@ -678,7 +690,7 @@ query, err := in.Interpolate("SELECT [a?], ?", []interface{}{1}, MySQL)
 
 `InterpolateConfig` exposes every lexical rule (placeholder style, comments, quoted strings and identifiers). `NewInterpolator` is independent of any flavor; the returned `Interpolator` holds immutable configuration and is safe for concurrent use. The `Flavor` passed to `Interpolate` controls value encoding only, such as string escaping and time formatting.
 
-Use `Flavor.AppendInterpolated` to append interpolated SQL to a reusable byte buffer. Common values can be encoded without allocations when the buffer has enough spare capacity.
+Use `Flavor.AppendInterpolated` or `Interpolator.AppendInterpolated` to append interpolated SQL to a reusable byte buffer. Common values can be encoded without allocations when the buffer has enough spare capacity. For a custom interpolator, pass the value-encoding flavor as the last argument.
 
 ```go
 buf := make([]byte, 0, 64)
