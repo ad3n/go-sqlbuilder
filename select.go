@@ -467,6 +467,8 @@ func (sb *SelectBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		sb.injection.WriteTo(buf, selectMarkerAfterOrderBy)
 	}
 
+	// Some flavors support OFFSET without LIMIT.
+	paginationStart := buf.Len()
 	switch flavor {
 	case MySQL, SQLite, ClickHouse:
 		if len(sb.limitVar) > 0 {
@@ -572,7 +574,7 @@ func (sb *SelectBuilder) BuildWithFlavor(flavor Flavor, initialArg ...any) (sql 
 		}
 	}
 
-	if len(sb.limitVar) > 0 {
+	if buf.Len() > paginationStart {
 		sb.injection.WriteTo(buf, selectMarkerAfterLimit)
 	}
 
